@@ -83,10 +83,24 @@ public class FinishingInwardService {
                 row.setPercentage(rowDTO.getPercentage());
 
                 row.setRate(rowDTO.getRate());
-                row.setAmount(rowDTO.getAmount());
+                row.setAmount(calculateAmount(rowDTO.getReceivedWeight(), rowDTO.getRate()));
 
                 entity.addRow(row);
             }
+        }
+    }
+
+    private String calculateAmount(String receivedWeightValue, String rateValue) {
+        try {
+            java.math.BigDecimal receivedWeight = new java.math.BigDecimal(
+                    receivedWeightValue == null || receivedWeightValue.isBlank() ? "0" : receivedWeightValue.trim());
+            java.math.BigDecimal rate = new java.math.BigDecimal(
+                    rateValue == null || rateValue.isBlank() ? "0" : rateValue.trim());
+            return receivedWeight.multiply(rate)
+                    .setScale(2, java.math.RoundingMode.HALF_UP)
+                    .toPlainString();
+        } catch (NumberFormatException ex) {
+            return "0.00";
         }
     }
 

@@ -98,6 +98,8 @@ const getInwardDate = (entry: any) =>
 
 const KnittingStockStatement: React.FC = () => {
   const [rows, setRows] = useState<StockRow[]>([]);
+  const [openingByItem, setOpeningByItem] = useState<Record<string, { name: string; kgs: number; amount: number }>>({});
+  const [reportDateLabel, setReportDateLabel] = useState("");
   const [partyList, setPartyList] = useState<Party[]>([]);
   const [partyId, setPartyId] = useState("");
   const [itemName, setItemName] = useState("");
@@ -268,8 +270,19 @@ const KnittingStockStatement: React.FC = () => {
   };
 
   const handleShowReport = async () => {
-    if (!partyId || !fromDate || !toDate) {
-      Swal.fire("Missing Fields", "Please select party and date range", "warning");
+    if (!partyId) {
+      Swal.fire("Missing Fields", "Please select a party", "warning");
+      return;
+    }
+
+    const todayKey = dateKey(new Date());
+    const effectiveFromDate = fromDate || toDate || todayKey;
+    const effectiveToDate = toDate || todayKey;
+    const fromKey = dateKey(effectiveFromDate);
+    const toKey = dateKey(effectiveToDate);
+
+    if (fromKey > toKey) {
+      Swal.fire("Invalid Date Range", "From Date cannot be later than To Date", "warning");
       return;
     }
 
@@ -400,9 +413,6 @@ const KnittingStockStatement: React.FC = () => {
       // IMPORTANT: keep only entries up to the selected TO date.
       // Earlier entries are used only to calculate ONE opening balance per item+lot.
       // Entries after TO date can never enter the report.
-      const fromKey = dateKey(fromDate);
-      const toKey = dateKey(toDate);
-
       const filteredOutsByParty = outsByParty.filter((e: any) => {
         const key = getOutwardDate(e);
         return !!key && key <= toKey;
@@ -619,11 +629,45 @@ const KnittingStockStatement: React.FC = () => {
         else if (key >= fromKey && key <= toKey) bucket.inRangeRows.push(m);
       });
 
+      // Calculate historical opening stock separately for every yarn.
+      // Outward yarn issues increase yarn stock; inward fabric consumption
+      // reduces the component yarn stock according to the fabrication recipe.
+      const openingTotals: Record<string, { name: string; kgs: number; amount: number }> = {};
+      const addOpening = (name: string, kgs: number, amount: number) => {
+        const key = (name || "-").trim().toLowerCase();
+        if (!openingTotals[key]) openingTotals[key] = { name: (name || "-").trim() || "-", kgs: 0, amount: 0 };
+        openingTotals[key].kgs += kgs;
+        openingTotals[key].amount += amount;
+      };
+
+      const historicalRows = allMovements.filter((m) => dateKey(m.sortDate) < fromKey);
+      historicalRows.forEach((m) => {
+        if (toNum(m.issueKgs) !== 0 || toNum(m.issueAmount) !== 0) {
+          addOpening(m.itemName || "-", toNum(m.issueKgs), toNum(m.issueAmount));
+        }
+
+        const consumption = Array.isArray(m.yarnConsumption) ? m.yarnConsumption : [];
+        if (consumption.length > 0) {
+          consumption.forEach((c) => {
+            addOpening(c.yarnName, -toNum(c.kgs) - toNum(m.shortage) * toNum(c.percent) / 100, -toNum(c.amount));
+          });
+        } else if (toNum(m.receiptKgs) !== 0 || toNum(m.receiptAmount) !== 0) {
+          addOpening(m.itemName || "-", -toNum(m.receiptKgs) - toNum(m.shortage), -toNum(m.receiptAmount));
+        }
+      });
+
+      setOpeningByItem(openingTotals);
+      setReportDateLabel(
+        fromDate
+          ? `${fromDate} to ${toDate || todayKey}`
+          : `As on ${toDate || todayKey}`
+      );
+
       const finalRows: StockRow[] = [];
       let rowId = 1;
 
       const bucketsWithTransactions = Array.from(byItem.values())
-        .filter((bucket) => bucket.inRangeRows.length > 0)
+        .filter((bucket) => bucket.inRangeRows.length > 0 || bucket.before.length > 0)
         .sort((a, b) => a.itemName.localeCompare(b.itemName));
 
       // When NO Material/Yarn/Item is selected:
@@ -674,7 +718,7 @@ const KnittingStockStatement: React.FC = () => {
 
         finalRows.push({
           id: rowId++,
-          date: fromDate,
+          date: fromDate || effectiveToDate,
           narration: "Opening Balance",
           itemName: "-",
           lotNo: "-",
@@ -752,7 +796,7 @@ const KnittingStockStatement: React.FC = () => {
 
           finalRows.push({
             id: rowId++,
-            date: fromDate,
+            date: fromDate || effectiveToDate,
             narration: "Opening Balance",
             itemName: reportItem,
             lotNo: "-",
@@ -801,9 +845,9 @@ const KnittingStockStatement: React.FC = () => {
   };
 
   const handlePrint = () => {
-    const content = printRef.current;
+    const content = printRef.current?.querySelector("#print-summary-content");
     if (!content) return;
-    const printWindow = window.open("", "", "width=900,height=650");
+    const printWindow = window.open("", "", "width=1100,height=750");
     if (printWindow) {
       printWindow.document.write(`
         <html>
@@ -907,6 +951,8 @@ const KnittingStockStatement: React.FC = () => {
 
     type SummaryItem = {
       itemName: string;
+      openingKgs: number;
+      openingAmount: number;
       issuePcs: number;
       issueKgs: number;
       issueAmount: number;
@@ -926,6 +972,8 @@ const KnittingStockStatement: React.FC = () => {
       if (!grouped.has(key)) {
         grouped.set(key, {
           itemName: item,
+          openingKgs: toNum(openingByItem[key]?.kgs),
+          openingAmount: toNum(openingByItem[key]?.amount),
           issuePcs: 0,
           issueKgs: 0,
           issueAmount: 0,
@@ -939,6 +987,8 @@ const KnittingStockStatement: React.FC = () => {
       }
       return grouped.get(key)!;
     };
+
+    Object.keys(openingByItem).forEach((key) => addYarn(openingByItem[key].name));
 
     rows
       .filter((r) => r.narration !== "Opening Balance")
@@ -1028,16 +1078,18 @@ const KnittingStockStatement: React.FC = () => {
         fabricBreakdownList: Array.from(r.fabricBreakdown.values()).sort((a, b) =>
           a.fabricName.localeCompare(b.fabricName)
         ),
-        remainingKgs: Number((r.issueKgs - r.consumedKgs - r.shortage).toFixed(3)),
-        remainingAmount: Number((r.issueAmount - r.consumedAmount).toFixed(2)),
+        remainingKgs: Number((r.openingKgs + r.issueKgs - r.consumedKgs - r.shortage).toFixed(3)),
+        remainingAmount: Number((r.openingAmount + r.issueAmount - r.consumedAmount).toFixed(2)),
       }))
       .sort((a, b) => a.itemName.localeCompare(b.itemName));
-  }, [rows]);
+  }, [rows, openingByItem]);
 
   const materialSummaryTotals = useMemo(
     () =>
       materialSummary.reduce(
         (t, r) => ({
+          openingKgs: t.openingKgs + r.openingKgs,
+          openingAmount: t.openingAmount + r.openingAmount,
           issuePcs: t.issuePcs + r.issuePcs,
           issueKgs: t.issueKgs + r.issueKgs,
           issueAmount: t.issueAmount + r.issueAmount,
@@ -1050,6 +1102,8 @@ const KnittingStockStatement: React.FC = () => {
           remainingAmount: t.remainingAmount + r.remainingAmount,
         }),
         {
+          openingKgs: 0,
+          openingAmount: 0,
           issuePcs: 0,
           issueKgs: 0,
           issueAmount: 0,
@@ -1180,8 +1234,7 @@ const KnittingStockStatement: React.FC = () => {
                       Material / Yarn / Item: <span className="font-normal">{itemName || "All"}</span>
                     </div>
                     <div>
-                      Date: <span className="font-normal">{fromDate || "-"}</span>
-                      {toDate ? <span> to {toDate}</span> : null}
+                      Date: <span className="font-normal">{reportDateLabel || "As on today"}</span>
                     </div>
                   </div>
                 </div>
@@ -1262,6 +1315,8 @@ const KnittingStockStatement: React.FC = () => {
                   </table>
                 </div>
 
+                {/* Only this wrapper is sent to the printer. */}
+                <div id="print-summary-content">
                 {/* Material-wise Summary for selected date range */}
                 {rows.length > 0 && (
                   <div className="mt-6">
@@ -1278,6 +1333,8 @@ const KnittingStockStatement: React.FC = () => {
                             <th className="border p-2 text-center">#</th>
                             <th className="border p-2 text-left">Yarn / Material</th>
                             <th className="border p-2 text-left">Fabric Name / Usage</th>
+                            <th className="border p-2 text-right">Opening Kgs</th>
+                            <th className="border p-2 text-right">Opening Amount</th>
                             <th className="border p-2 text-right">Issued Pcs</th>
                             <th className="border p-2 text-right">Issued Kgs</th>
                             <th className="border p-2 text-right">Issued Amount</th>
@@ -1291,7 +1348,7 @@ const KnittingStockStatement: React.FC = () => {
                         <tbody>
                           {materialSummary.length === 0 ? (
                             <tr>
-                              <td colSpan={11} className="border p-4 text-center text-gray-500">
+                              <td colSpan={13} className="border p-4 text-center text-gray-500">
                                 No material movement found for the selected date range.
                               </td>
                             </tr>
@@ -1317,6 +1374,8 @@ const KnittingStockStatement: React.FC = () => {
                                     </div>
                                   )}
                                 </td>
+                                <td className="border p-2 text-right font-semibold">{item.openingKgs.toFixed(3)}</td>
+                                <td className="border p-2 text-right">₹{item.openingAmount.toFixed(2)}</td>
                                 <td className="border p-2 text-right">{item.issuePcs.toFixed(3)}</td>
                                 <td className="border p-2 text-right font-semibold">{item.issueKgs.toFixed(3)}</td>
                                 <td className="border p-2 text-right">₹{item.issueAmount.toFixed(2)}</td>
@@ -1333,6 +1392,8 @@ const KnittingStockStatement: React.FC = () => {
                           <tfoot className="bg-blue-100 font-bold">
                             <tr>
                               <td className="border p-2" colSpan={3}>GRAND TOTAL</td>
+                              <td className="border p-2 text-right">{materialSummaryTotals.openingKgs.toFixed(3)}</td>
+                              <td className="border p-2 text-right">₹{materialSummaryTotals.openingAmount.toFixed(2)}</td>
                               <td className="border p-2 text-right">{materialSummaryTotals.issuePcs.toFixed(3)}</td>
                               <td className="border p-2 text-right">{materialSummaryTotals.issueKgs.toFixed(3)}</td>
                               <td className="border p-2 text-right">₹{materialSummaryTotals.issueAmount.toFixed(2)}</td>
@@ -1396,6 +1457,7 @@ const KnittingStockStatement: React.FC = () => {
                     </table>
                   </div>
                 )}
+                </div>
               </div>
 
               {/* Buttons */}

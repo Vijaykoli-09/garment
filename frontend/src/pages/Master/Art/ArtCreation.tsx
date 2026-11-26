@@ -1163,19 +1163,10 @@ const ArtCreation: React.FC = () => {
       const material = availableMaterials.find((m) => (m.materialName || "").trim() === nm);
       if (material) {
         byName.set(nm, material);
-      } else {
-        byName.set(nm, {
-          id: Date.now() + Math.random(),
-          serialNumber: `MANUAL-${Date.now()}`,
-          materialGroupId: 0,
-          materialGroupName: "Manual Entry",
-          materialName: nm,
-          code: "MANUAL",
-          materialUnit: "PCS",
-          minimumStock: "0",
-          maximumStock: "0",
-        });
       }
+      // Manual accessory names are stored in accessoryDetails. Do not create
+      // synthetic material IDs: backend materialId is Integer and timestamp IDs
+      // can overflow it, causing the complete Art save request to fail.
     }
 
     setSelectedAccessories(Array.from(byName.values()));
@@ -2023,10 +2014,10 @@ const ArtCreation: React.FC = () => {
               }}
             >
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <button onClick={saveAllAccessoriesFromModal} style={{ ...buttonStyle, backgroundColor: "#007bff" }}>
+                <button type="button" onClick={saveAllAccessoriesFromModal} style={{ ...buttonStyle, backgroundColor: "#007bff" }}>
                   Save All
                 </button>
-                <button onClick={saveAndCloseAccessoriesModal} style={{ ...buttonStyle, backgroundColor: "#4caf50" }}>
+                <button type="button" onClick={saveAndCloseAccessoriesModal} style={{ ...buttonStyle, backgroundColor: "#4caf50" }}>
                   Save & Close
                 </button>
                 <button type="button" onClick={handlePrintAccessories} style={{ ...buttonStyle, backgroundColor: "#6c757d" }}>

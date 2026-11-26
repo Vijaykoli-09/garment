@@ -27,8 +27,11 @@ interface ReceiptRow {
 
 // Lot numbers can repeat across different fabrics; treat the lot+fabric pair
 // as the identity for duplicate checks and availability.
+const normalizePartyKey = (value: unknown) =>
+  String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+
 const makeLotFabricKey = (lotNo: unknown, fabricName: unknown) =>
-  `${String(lotNo ?? "").trim().toUpperCase()}::${String(fabricName ?? "").trim().replace(/\\s+/g, " ").toUpperCase()}`;
+  `${String(lotNo ?? "").trim().toUpperCase()}::${String(fabricName ?? "").trim().replace(/\s+/g, " ").toUpperCase()}`;
 
 const DyeingInward: React.FC = () => {
   const navigate = useNavigate();
@@ -94,48 +97,101 @@ const DyeingInward: React.FC = () => {
 
   const loadDyeingOutwardLots = useCallback(async () => {
     try {
-      const [outwardResponse, inwardResponse] = await Promise.all([
+      const [outwardResponse, inwardResponse, settlementResponse] = await Promise.all([
         api.get("/dyeing-outward"),
         api.get("/dyeing-inward"),
+        api.get("/dyeing-outstanding-settlements"),
       ]);
 
       const outwardRecords = Array.isArray(outwardResponse.data) ? outwardResponse.data : [];
       const inwardRecords = Array.isArray(inwardResponse.data) ? inwardResponse.data : [];
+      const settlementRecords = Array.isArray(settlementResponse.data) ? settlementResponse.data : [];
 
-      // A lot is unavailable for selection once it has been saved in Dyeing Inward.
-      const savedInwardLotFabricKeys = new Set<string>();
+      // When editing an inward challan, exclude its own quantities from the
+      // received total so its lots can be selected again without double-counting.
+      const receivedByLot = new Map<string, number>();
       inwardRecords.forEach((record: any) => {
+        if (editingId != null && Number(record.id) === Number(editingId)) return;
         (Array.isArray(record.rows) ? record.rows : []).forEach((row: any) => {
-          const lotNo = row.fabricLotNo || row.lotNo || "";
+          const lotNo = String(row.fabricLotNo || row.lotNo || "").trim();
           const fabricName = row.fabric || row.fabricName || "";
-          if (String(lotNo).trim()) {
-            savedInwardLotFabricKeys.add(makeLotFabricKey(lotNo, fabricName));
+          const key = `${normalizePartyKey(record.partyName)}::${makeLotFabricKey(lotNo, fabricName)}`;
+          if (!lotNo) return;
+          const received = Number.parseFloat(String(row.receivedWeight ?? "")) || 0;
+          receivedByLot.set(key, (receivedByLot.get(key) || 0) + received);
+        });
+      });
+
+      // Settled outstanding quantities also consume the outward balance.
+      // Use the same party + lot + fabric identity as the inward lot grouping.
+      const settledByLot = new Map<string, number>();
+      settlementRecords.forEach((settlement: any) => {
+        const lotNo = String(settlement.lotNo || settlement.fabricLotNo || "").trim();
+        const fabricName = settlement.itemName || settlement.fabric || settlement.fabricName || "";
+        if (!lotNo) return;
+        const key = `${normalizePartyKey(settlement.partyName)}::${makeLotFabricKey(lotNo, fabricName)}`;
+        const settledWeight = Number.parseFloat(String(settlement.settledWeight ?? "")) || 0;
+        settledByLot.set(key, (settledByLot.get(key) || 0) + settledWeight);
+      });
+
+      // Group repeated outward rows for the same party + lot + fabric so
+      // partial inward receipts and settlements share one common pending balance.
+      const groupedLots = new Map<string, any>();
+      outwardRecords.forEach((dyeing: any) => {
+        if (!Array.isArray(dyeing.rows)) return;
+
+        dyeing.rows.forEach((row: any) => {
+          const lotNo = String(row.lotNo || row.fabricLotNo || "").trim();
+          const fabricName = row.fabricName || row.fabric || "";
+          if (!lotNo) return;
+
+          const key = `${normalizePartyKey(dyeing.partyName)}::${makeLotFabricKey(lotNo, fabricName)}`;
+          const outwardWeight = Number.parseFloat(String(row.weight ?? "")) || 0;
+          const rolls = Number.parseFloat(String(row.roll ?? row.rolls ?? "")) || 0;
+          const existing = groupedLots.get(key);
+
+          if (existing) {
+            existing.weight += outwardWeight;
+            existing.rolls += rolls;
+            existing.knittingYarnRate = Number(row.knittingYarnRate) || existing.knittingYarnRate;
+          } else {
+            groupedLots.set(key, {
+              selectionKey: key,
+              fabricLotNo: lotNo,
+              fabricName,
+              rolls,
+              weight: outwardWeight,
+              knittingYarnRate: Number(row.knittingYarnRate) || 0,
+              partyName: dyeing.partyName || "",
+              shortage: row.shortage ?? "",
+              percentage: row.percentage ?? "",
+            });
           }
         });
       });
 
-      const lots: any[] = [];
-      outwardRecords.forEach((dyeing: any) => {
-        if (!Array.isArray(dyeing.rows)) return;
+      const lots = Array.from(groupedLots.values()).flatMap((lot: any) => {
+        const key = `${normalizePartyKey(lot.partyName)}::${makeLotFabricKey(lot.fabricLotNo, lot.fabricName)}`;
+        const totalReceived = receivedByLot.get(key) || 0;
+        const totalSettled = settledByLot.get(key) || 0;
+        const pendingWeight = Math.max(
+          0,
+          Number((lot.weight - totalReceived - totalSettled).toFixed(3))
+        );
 
-        dyeing.rows.forEach((row: any, idx: number) => {
-          const lotNo = String(row.lotNo || row.fabricLotNo || "").trim();
-          const fabricName = row.fabricName || row.fabric || "";
-          if (!lotNo || savedInwardLotFabricKeys.has(makeLotFabricKey(lotNo, fabricName))) return;
+        // Fully received or fully settled lots are hidden. Partial lots show only their balance.
+        if (pendingWeight <= 0.0001) return [];
 
-          lots.push({
-            selectionKey: `${dyeing.id}-${row.id ?? idx}-${makeLotFabricKey(lotNo, fabricName)}-${idx}`,
-            fabricLotNo: lotNo,
-            fabricName,
-            rolls: row.roll ?? row.rolls ?? 0,
-            weight: row.weight || 0,
-            receivedWeight: row.receivedWeight ?? "",
-            knittingYarnRate: row.knittingYarnRate || 0,
-            partyName: dyeing.partyName || "",
-            shortage: row.shortage ?? "",
-            percentage: row.percentage ?? "",
-          });
-        });
+        return [{
+          ...lot,
+          weight: pendingWeight,
+          receivedWeight: pendingWeight,
+          pendingWeight,
+          totalOutwardWeight: lot.weight,
+          totalReceivedWeight: totalReceived,
+          totalSettledWeight: totalSettled,
+          rolls: lot.rolls,
+        }];
       });
 
       setDyeingOutwardList(lots);
@@ -143,7 +199,7 @@ const DyeingInward: React.FC = () => {
       console.error("Error loading Dyeing Outward/Inward lots:", err);
       Swal.fire("Error", "Failed to load lot numbers", "error");
     }
-  }, []);
+  }, [editingId]);
 
   useEffect(() => {
     void loadDyeingOutwardLots();
@@ -179,7 +235,7 @@ const DyeingInward: React.FC = () => {
           fabric: row.fabricName || "",
           rolls: String(row.roll ?? ""),
           weight: String(row.weight ?? ""),
-          receivedWeight: String(row.receivedWeight ?? ""),
+          receivedWeight: String(row.receivedWeight ?? row.weight ?? ""),
           shortage: String(row.shortage ?? ""),
           percentage: String(row.percentage ?? ""),
           knittingYarnRate: String(row.knittingYarnRate ?? ""),
@@ -233,18 +289,6 @@ const DyeingInward: React.FC = () => {
       if (r.id !== id) return r;
 
       const updatedRow: ReceiptRow = { ...r, [field]: value as any };
-
-      if (field === "dyeingRate" || field === "weight") {
-        const weight =
-          Number.parseFloat(
-            field === "weight" ? String(value) : updatedRow.weight
-          ) || 0;
-        const rate =
-          Number.parseFloat(
-            field === "dyeingRate" ? String(value) : updatedRow.dyeingRate
-          ) || 0;
-        updatedRow.amount = (weight * rate).toFixed(2);
-      }
 
       const weight = Number.parseFloat(updatedRow.weight) || 0;
 
@@ -310,6 +354,12 @@ const DyeingInward: React.FC = () => {
         }
       }
 
+      // Amount is always based on the actual received quantity, never the
+      // original/outstanding weight.
+      const receivedForAmount = Number.parseFloat(updatedRow.receivedWeight) || 0;
+      const dyeingRate = Number.parseFloat(updatedRow.dyeingRate) || 0;
+      updatedRow.amount = (receivedForAmount * dyeingRate).toFixed(2);
+
       return updatedRow;
     });
 
@@ -330,9 +380,14 @@ const DyeingInward: React.FC = () => {
     setPartyName(party.partyName);
     setShowPartyModal(false);
     setSelectedLots(new Set());
+    setCurrentRowId(null);
   };
 
   const openLotModal = (rowId: number) => {
+    if (!partyName.trim()) {
+      Swal.fire("Select Party", "Please select a Dyeing Party before selecting lot numbers.", "warning");
+      return;
+    }
     setCurrentRowId(rowId);
     setShowLotModal(true);
     setLotSearchText("");
@@ -361,9 +416,9 @@ const DyeingInward: React.FC = () => {
       fabric: lot.fabricName,
       rolls: String(lot.rolls),
       weight: String(lot.weight),
-      receivedWeight: String(lot.receivedWeight ?? ""),
-      shortage: String(lot.shortage ?? ""),
-      percentage: String(lot.percentage ?? ""),
+      receivedWeight: String(lot.receivedWeight ?? lot.weight ?? ""),
+      shortage: "0",
+      percentage: "0",
       knittingYarnRate: String(lot.knittingYarnRate),
       dyeingRate: "",
       amount: "",
@@ -409,6 +464,20 @@ const DyeingInward: React.FC = () => {
         "Error",
         "Please fill all required fields and select at least one row!",
         "error"
+      );
+      return;
+    }
+
+    const invalidReceivedRow = selectedRows.find((r) => {
+      const available = Number.parseFloat(r.weight) || 0;
+      const received = Number.parseFloat(r.receivedWeight) || 0;
+      return received < 0 || received - available > 0.0001;
+    });
+    if (invalidReceivedRow) {
+      await Swal.fire(
+        "Invalid Received Weight",
+        `Received Weight for lot ${invalidReceivedRow.fabricLotNo} cannot be greater than its pending Weight.`,
+        "warning"
       );
       return;
     }
@@ -551,7 +620,10 @@ const DyeingInward: React.FC = () => {
           percentage: String(r.percentage ?? ""),
           knittingYarnRate: r.knittingYarnRate || "",
           dyeingRate: r.dyeingRate || "",
-          amount: r.amount || "",
+          amount: (
+            (Number.parseFloat(String(r.receivedWeight ?? "")) || 0) *
+            (Number.parseFloat(String(r.dyeingRate ?? "")) || 0)
+          ).toFixed(2),
           selected: true,
         })
       );
@@ -699,47 +771,65 @@ const DyeingInward: React.FC = () => {
       return;
     }
 
-    const normalizedLots = Array.from(new Set(
+    const normalize = (value: unknown) =>
+      String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+    const makeIssueKey = (_party: unknown, lot: unknown, fabric: unknown) =>
+      `${normalize(lot)}|${normalize(fabric)}`;
+    const selectedIssueKeys = Array.from(new Set(
       selectedRowsToSend
-        .map((r) => String(r.fabricLotNo || "").trim().toUpperCase())
-        .filter(Boolean)
+        .map((row) => makeIssueKey(partyName, row.fabricLotNo, row.fabric))
+        .filter((key) => key.split("|")[0] !== "")
     ));
 
     const historyKey = "dyeingInwardIssuedToFinishingOutwardLotHistory";
-    let issueHistory: string[] = [];
+    let issueHistory = new Set<string>();
     try {
       const parsed = JSON.parse(localStorage.getItem(historyKey) || "[]");
       if (Array.isArray(parsed)) {
-        issueHistory = parsed.map((x) => String(x || "").trim().toUpperCase()).filter(Boolean);
+        parsed.forEach((entry: any) => {
+          // New entries are lot+fabric keys. Ignore legacy lot-only
+          // strings because they cannot safely distinguish different fabrics.
+          if (typeof entry === "string" && entry.includes("|")) issueHistory.add(entry);
+          else if (entry && typeof entry === "object") {
+            issueHistory.add(makeIssueKey("", entry.lotNo, entry.fabricName));
+          }
+        });
       }
     } catch {
-      issueHistory = [];
+      issueHistory = new Set<string>();
     }
 
-    // Also check records already saved in Finishing Outward, so the warning
-    // still works after refresh or if the first Issue To was saved there.
-    let savedFinishingLots = new Set<string>();
+    // Also check records already saved in Finishing Outward after refresh.
+    const savedFinishingLots = new Set<string>();
     try {
       const finishingResponse = await api.get("/finishing-outwards");
       const finishingRecords = Array.isArray(finishingResponse.data) ? finishingResponse.data : [];
       finishingRecords.forEach((record: any) => {
         (Array.isArray(record.rows) ? record.rows : []).forEach((row: any) => {
-          const lot = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-          if (lot) savedFinishingLots.add(lot);
+          const key = makeIssueKey(
+            "",
+            row.lotNo || row.fabricLotNo,
+            row.itemName || row.item || row.fabric || row.fabricName
+          );
+          if (key.split("|")[0]) savedFinishingLots.add(key);
         });
       });
     } catch (error) {
       console.error("Could not check saved Finishing Outward lots:", error);
     }
 
-    const alreadyIssued = normalizedLots.filter(
-      (lot) => issueHistory.includes(lot) || savedFinishingLots.has(lot)
+    const alreadyIssuedKeys = selectedIssueKeys.filter(
+      (key) => issueHistory.has(key) || savedFinishingLots.has(key)
     );
+    const alreadyIssuedNames = alreadyIssuedKeys.map((key) => {
+      const parts = key.split("|");
+      return `${parts[0]} (${parts[1] || "Fabric not specified"})`;
+    });
 
-    const result = alreadyIssued.length
+    const result = alreadyIssuedKeys.length
       ? await Swal.fire({
-          title: "Lot Already Issued",
-          html: `These lot number(s) were issued to Finishing Outward before:<br><b>${alreadyIssued.join(", ")}</b><br><br>Do you want to issue them again?`,
+          title: "Lot + Fabric Already Issued",
+          html: `These lot/fabric combinations were issued to Finishing Outward before:<br><b>${alreadyIssuedNames.join(", ")}</b><br><br>Do you want to issue them again?`,
           icon: "warning",
           showCancelButton: true,
           confirmButtonText: "Yes, Issue Again",
@@ -759,7 +849,7 @@ const DyeingInward: React.FC = () => {
 
     localStorage.setItem(
       historyKey,
-      JSON.stringify(Array.from(new Set([...issueHistory, ...normalizedLots])))
+      JSON.stringify(Array.from(new Set(Array.from(issueHistory).concat(selectedIssueKeys))))
     );
 
     // fallback store
@@ -1157,7 +1247,7 @@ const DyeingInward: React.FC = () => {
       )}
 
       {/* Lot Number Selection Modal */}
-      {showLotModal && (
+      {showLotModal && partyName.trim() && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
           <div className="bg-white rounded-lg shadow-lg w-full max-w-4xl p-5">
             <h3 className="text-xl font-bold text-center mb-4">
@@ -1201,8 +1291,10 @@ const DyeingInward: React.FC = () => {
                     <th className="border p-2">Fabric Lot No</th>
                     <th className="border p-2">Fabric Name</th>
                     <th className="border p-2">Rolls</th>
-                    <th className="border p-2">Weight</th>
-                    <th className="border p-2">Received Weight</th>
+                    <th className="border p-2">Outward Weight</th>
+                    <th className="border p-2">Already Received</th>
+                    <th className="border p-2">Pending Weight</th>
+                    <th className="border p-2">Auto Received Weight</th>
                     <th className="border p-2">Shortage</th>
                     <th className="border p-2">%</th>
                     <th className="border p-2">Knitting+Yarn Rate</th>
@@ -1213,7 +1305,7 @@ const DyeingInward: React.FC = () => {
                   {filteredLots.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={10}
+                        colSpan={12}
                         className="border p-4 text-center text-gray-500"
                       >
                         {dyeingOutwardList.length === 0
@@ -1222,8 +1314,8 @@ const DyeingInward: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    filteredLots.map((lot, idx) => (
-                      <tr key={idx}>
+                    filteredLots.map((lot) => (
+                      <tr key={lot.selectionKey}>
                         <td className="border p-2 text-center">
                           <input
                             type="checkbox"
@@ -1235,10 +1327,16 @@ const DyeingInward: React.FC = () => {
                         <td className="border p-2">{lot.fabricName}</td>
                         <td className="border p-2 text-right">{lot.rolls}</td>
                         <td className="border p-2 text-right">
-                          {Number.parseFloat(lot.weight || 0).toFixed(3)}
+                          {Number(lot.totalOutwardWeight ?? lot.weight ?? 0).toFixed(3)}
                         </td>
-                        <td className="border p-2 text-right">
-                          {String(lot.receivedWeight ?? "")}
+                        <td className="border p-2 text-right text-blue-700 font-semibold">
+                          {Number(lot.totalReceivedWeight ?? 0).toFixed(3)}
+                        </td>
+                        <td className="border p-2 text-right font-semibold text-orange-700">
+                          {Number(lot.pendingWeight ?? lot.weight ?? 0).toFixed(3)}
+                        </td>
+                        <td className="border p-2 text-right font-semibold text-green-700">
+                          {Number(lot.pendingWeight ?? lot.weight ?? 0).toFixed(3)}
                         </td>
                         <td className="border p-2 text-right">
                           {String(lot.shortage ?? "")}
@@ -1314,7 +1412,7 @@ const DyeingInward: React.FC = () => {
                   {filteredList.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={10}
+                        colSpan={12}
                         className="border p-4 text-center text-gray-500"
                       >
                         No records found

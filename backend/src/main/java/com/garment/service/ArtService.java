@@ -97,9 +97,16 @@ public class ArtService {
         art.getProcesses().clear();
         art.getShades().clear();
         art.getSizes().clear();
-        art.getAccessories().clear();
-        art.getAccessoryDetails().clear();
-        art.getSizeDetails().clear();  // ✅ You have this
+        art.getSizeDetails().clear();
+
+        // Replace accessory collections only when the request explicitly contains
+        // them. A missing/null field must never erase previously saved accessories.
+        if (request.getAccessories() != null) {
+            art.getAccessories().clear();
+        }
+        if (request.getAccessoryDetails() != null) {
+            art.getAccessoryDetails().clear();
+        }
 
         // Flush to database to ensure deletions are processed
         artRepository.flush();

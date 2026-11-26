@@ -74,7 +74,35 @@ interface ArtAdjRow {
   perBox?: number | null;
   per_box?: number | null;
   rate?: number | null;
+  remarks?: string | null;
 }
+
+const getArtTransferDetails = (row: ArtAdjRow, allRows: ArtAdjRow[]) => {
+  const remarks = String(row.remarks || "");
+  const ref = remarks.match(/\[(ARTRF-[^\]]+)\]/i)?.[1] || "";
+  const currentArt = String(row.artNo || row.art_no || "-");
+  const isOut = /\bOUT\s*->/i.test(remarks);
+  const isIn = /\bIN\b/i.test(remarks);
+
+  if (!ref || (!isOut && !isIn)) {
+    return { fromArt: "-", toArt: "-", transferRef: "-", transferType: "Adjustment" };
+  }
+
+  if (isOut) {
+    const target = remarks.match(/\bOUT\s*->\s*([^.;]+)/i)?.[1]?.trim() || "-";
+    return { fromArt: currentArt, toArt: target, transferRef: ref, transferType: "OUT" };
+  }
+
+  const matchingOut = allRows.find((candidate) => {
+    const candidateRemarks = String(candidate.remarks || "");
+    const candidateRef = candidateRemarks.match(/\[(ARTRF-[^\]]+)\]/i)?.[1] || "";
+    return candidateRef === ref && /\bOUT\s*->/i.test(candidateRemarks);
+  });
+  const sourceArt = matchingOut
+    ? String(matchingOut.artNo || matchingOut.art_no || "-")
+    : "Source not found";
+  return { fromArt: sourceArt, toArt: currentArt, transferRef: ref, transferType: "IN" };
+};
 type ArtStockInfo = { pcs: number; perBox: number; rate: number };
 
 /* ---------------- types (material) ---------------- */
@@ -121,6 +149,7 @@ interface MatAdjRow {
   shade_name?: string | null;
   qtyDelta?: number;
   qty_delta?: number;
+  remarks?: string | null;
 }
 
 type Tab = "ART" | "MATERIAL";
@@ -137,6 +166,14 @@ const getMaterialUnit = (materials: MaterialItem[], itemIdStr: string) => {
 const StockAdjustment: React.FC = () => {
   const [tab, setTab] = useState<Tab>("ART");
   const [loading, setLoading] = useState(false);
+  const [showArtList, setShowArtList] = useState(false);
+  const [showMaterialList, setShowMaterialList] = useState(false);
+  const [artAdjustments, setArtAdjustments] = useState<ArtAdjRow[]>([]);
+  const [materialAdjustments, setMaterialAdjustments] = useState<MatAdjRow[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [artListPage, setArtListPage] = useState(1);
+  const [materialListPage, setMaterialListPage] = useState(1);
+  const LIST_PAGE_SIZE = 10;
 
   const [arts, setArts] = useState<ArtListView[]>([]);
   const [shades, setShades] = useState<ShadeFromCreation[]>([]);
@@ -541,6 +578,7 @@ const StockAdjustment: React.FC = () => {
       setQtyArt("");
       setRemarksArt("");
       await checkArtStocks();
+      if (showArtList) await loadArtAdjustmentList();
     } catch (e) {
       console.error(e);
       Swal.fire("Error", "Save failed. Check backend APIs.", "error");
@@ -710,9 +748,207 @@ const StockAdjustment: React.FC = () => {
       setMatQty("");
       setMRem("");
       await checkMaterialStocks();
+      if (showMaterialList) await loadMaterialAdjustmentList();
     } catch (e) {
       console.error(e);
       Swal.fire("Error", "Save failed. Check backend APIs.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+
+  const escapeHtml = (value: unknown) =>
+    String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[ch] || ch));
+
+  const loadArtAdjustmentList = async () => {
+    try {
+      setListLoading(true);
+      const res = await api.get<ArtAdjRow[]>("/art-stock-adjustments", {
+        params: { toDate: asOnArt || todayStr(), limit: 10000 },
+      });
+      setArtAdjustments(Array.isArray(res.data) ? res.data : []);
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Failed to load art stock adjustment list.", "error");
+    } finally {
+      setListLoading(false);
+    }
+  };
+
+  const loadMaterialAdjustmentList = async () => {
+    try {
+      setListLoading(true);
+      const res = await api.get<MatAdjRow[]>("/material-stock-adjustments", {
+        params: { toDate: asOnMat || todayStr(), limit: 10000 },
+      });
+      setMaterialAdjustments(Array.isArray(res.data) ? res.data : []);
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Failed to load material stock adjustment list.", "error");
+    } finally {
+      setListLoading(false);
+    }
+  };
+
+  const editArtAdjustment = async (row: ArtAdjRow) => {
+    const date = row.adjDate || row.adj_date || todayStr();
+    const shade = row.shadeName || row.shade_name || "";
+    const qty = toNum(row.pcsDelta ?? row.pcs_delta);
+    const perBox = toNum(row.perBox ?? row.per_box);
+    const rate = toNum(row.rate);
+    const record = row as ArtAdjRow & Record<string, any>;
+
+    const result = await Swal.fire({
+      title: `Edit Art Adjustment #${row.id}`,
+      html: `
+        <div style="text-align:left">
+          <label>Date</label><input id="edit-adj-date" type="date" class="swal2-input" value="${escapeHtml(date)}">
+          <label>Shade</label><input id="edit-adj-shade" class="swal2-input" value="${escapeHtml(shade)}">
+          <label>PCS Delta (+ / -)</label><input id="edit-adj-qty" type="number" step="0.001" class="swal2-input" value="${qty}">
+          <label>Per Box</label><input id="edit-adj-perbox" type="number" step="0.001" class="swal2-input" value="${perBox}">
+          <label>Rate</label><input id="edit-adj-rate" type="number" step="0.01" class="swal2-input" value="${rate}">
+          <label>Remarks</label><textarea id="edit-adj-remarks" class="swal2-textarea">${escapeHtml(record.remarks || "")}</textarea>
+        </div>`,
+      focusConfirm: false,
+      showCancelButton: true,
+      confirmButtonText: "Update",
+      preConfirm: () => {
+        const value = (id: string) => (document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? "";
+        const adjDate = value("edit-adj-date");
+        const shadeName = value("edit-adj-shade").trim();
+        const pcsDelta = Number(value("edit-adj-qty"));
+        if (!adjDate || !shadeName || !Number.isFinite(pcsDelta)) {
+          Swal.showValidationMessage("Date, shade and valid PCS delta are required.");
+          return;
+        }
+        return {
+          ...record,
+          adjDate,
+          shadeName,
+          pcsDelta,
+          perBox: value("edit-adj-perbox") === "" ? null : Number(value("edit-adj-perbox")),
+          rate: value("edit-adj-rate") === "" ? null : Number(value("edit-adj-rate")),
+          remarks: value("edit-adj-remarks").trim(),
+        };
+      },
+    });
+    if (!result.isConfirmed || !result.value) return;
+    try {
+      setLoading(true);
+      await api.put(`/art-stock-adjustments/${row.id}`, result.value);
+      await loadArtAdjustmentList();
+      await checkArtStocks();
+      Swal.fire("Updated", "Art stock adjustment updated successfully.", "success");
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Art adjustment update failed.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deleteArtAdjustment = async (row: ArtAdjRow) => {
+    const result = await Swal.fire({
+      icon: "warning",
+      title: `Delete Art Adjustment #${row.id}?`,
+      text: "This record will be permanently deleted and stock will be recalculated.",
+      showCancelButton: true,
+      confirmButtonText: "Delete",
+      confirmButtonColor: "#dc2626",
+    });
+    if (!result.isConfirmed) return;
+    try {
+      setLoading(true);
+      await api.delete(`/art-stock-adjustments/${row.id}`);
+      await loadArtAdjustmentList();
+      await checkArtStocks();
+      Swal.fire("Deleted", "Art stock adjustment deleted.", "success");
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Art adjustment delete failed.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const editMaterialAdjustment = async (row: MatAdjRow) => {
+    const date = row.adjDate || row.adj_date || todayStr();
+    const shade = row.shadeName ?? row.shade_name ?? "";
+    const qty = toNum(row.qtyDelta ?? row.qty_delta);
+    const groupId = toNum(row.materialGroupId ?? row.material_group_id);
+    const itemId = toNum(row.materialId ?? row.material_id);
+    const groupName = matGroups.find((g) => g.id === groupId)?.materialGroup || String(groupId);
+    const itemName = materials.find((m) => m.id === itemId)?.materialName || String(itemId);
+
+    const result = await Swal.fire({
+      title: `Edit Material Adjustment #${row.id}`,
+      html: `
+        <div style="text-align:left">
+          <p><b>Group:</b> ${escapeHtml(groupName)}</p>
+          <p><b>Item:</b> ${escapeHtml(itemName)}</p>
+          <label>Date</label><input id="edit-mat-date" type="date" class="swal2-input" value="${escapeHtml(date)}">
+          <label>Shade</label><input id="edit-mat-shade" class="swal2-input" value="${escapeHtml(shade)}">
+          <label>Quantity Delta (+ / -)</label><input id="edit-mat-qty" type="number" step="0.001" class="swal2-input" value="${qty}">
+          <label>Remarks</label><textarea id="edit-mat-remarks" class="swal2-textarea">${escapeHtml(row.remarks || "")}</textarea>
+        </div>`,
+      focusConfirm: false,
+      showCancelButton: true,
+      confirmButtonText: "Update",
+      preConfirm: () => {
+        const value = (id: string) => (document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? "";
+        const adjDate = value("edit-mat-date");
+        const qtyDelta = Number(value("edit-mat-qty"));
+        if (!adjDate || !Number.isFinite(qtyDelta)) {
+          Swal.showValidationMessage("Date and valid quantity delta are required.");
+          return;
+        }
+        return {
+          adjDate,
+          materialGroupId: groupId,
+          materialId: itemId,
+          shadeName: value("edit-mat-shade").trim() || null,
+          qtyDelta,
+          remarks: value("edit-mat-remarks").trim(),
+        };
+      },
+    });
+    if (!result.isConfirmed || !result.value) return;
+    try {
+      setLoading(true);
+      await api.put(`/material-stock-adjustments/${row.id}`, result.value);
+      await loadMaterialAdjustmentList();
+      await checkMaterialStocks();
+      Swal.fire("Updated", "Material stock adjustment updated successfully.", "success");
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Material adjustment update failed.", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const deleteMaterialAdjustment = async (row: MatAdjRow) => {
+    const result = await Swal.fire({
+      icon: "warning",
+      title: `Delete Material Adjustment #${row.id}?`,
+      text: "This record will be permanently deleted and stock will be recalculated.",
+      showCancelButton: true,
+      confirmButtonText: "Delete",
+      confirmButtonColor: "#dc2626",
+    });
+    if (!result.isConfirmed) return;
+    try {
+      setLoading(true);
+      await api.delete(`/material-stock-adjustments/${row.id}`);
+      await loadMaterialAdjustmentList();
+      await checkMaterialStocks();
+      Swal.fire("Deleted", "Material stock adjustment deleted.", "success");
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Material adjustment delete failed.", "error");
     } finally {
       setLoading(false);
     }
@@ -731,7 +967,7 @@ const StockAdjustment: React.FC = () => {
                 className={`px-4 py-2 rounded border text-sm ${
                   tab === "ART" ? "bg-blue-600 text-white" : "bg-white text-gray-700"
                 }`}
-                onClick={() => setTab("ART")}
+                onClick={() => { setTab("ART"); setShowMaterialList(false); }}
               >
                 Art
               </button>
@@ -740,7 +976,7 @@ const StockAdjustment: React.FC = () => {
                 className={`px-4 py-2 rounded border text-sm ${
                   tab === "MATERIAL" ? "bg-blue-600 text-white" : "bg-white text-gray-700"
                 }`}
-                onClick={() => setTab("MATERIAL")}
+                onClick={() => { setTab("MATERIAL"); setShowArtList(false); }}
               >
                 Material
               </button>
@@ -896,6 +1132,21 @@ const StockAdjustment: React.FC = () => {
               </div>
 
               <div className="flex justify-end gap-2 mt-4">
+                <button
+                  disabled={loading || listLoading}
+                  onClick={async () => {
+                    const next = !showArtList;
+                    setShowArtList(next);
+                    setShowMaterialList(false);
+                    if (next) {
+                      setArtListPage(1);
+                      await loadArtAdjustmentList();
+                    }
+                  }}
+                  className="px-4 py-2 rounded bg-indigo-600 text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {showArtList ? "Hide List" : "View List"}
+                </button>
                 <button
                   disabled={loading}
                   onClick={checkArtStocks}
@@ -1066,6 +1317,21 @@ const StockAdjustment: React.FC = () => {
 
               <div className="flex justify-end gap-2 mt-4">
                 <button
+                  disabled={loading || listLoading}
+                  onClick={async () => {
+                    const next = !showMaterialList;
+                    setShowMaterialList(next);
+                    setShowArtList(false);
+                    if (next) {
+                      setMaterialListPage(1);
+                      await loadMaterialAdjustmentList();
+                    }
+                  }}
+                  className="px-4 py-2 rounded bg-indigo-600 text-white text-sm font-semibold disabled:opacity-60"
+                >
+                  {showMaterialList ? "Hide List" : "View List"}
+                </button>
+                <button
                   disabled={loading}
                   onClick={checkMaterialStocks}
                   className="px-4 py-2 rounded bg-gray-700 text-white text-sm font-semibold disabled:opacity-60"
@@ -1082,6 +1348,131 @@ const StockAdjustment: React.FC = () => {
               </div>
             </div>
           ) : null}
+
+
+          {/* ART LIST MODAL */}
+          {showArtList && tab === "ART" && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-3 sm:p-6" onClick={() => setShowArtList(false)}>
+              <div className="w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-xl bg-white shadow-2xl flex flex-col" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between gap-3 border-b bg-gray-100 px-4 py-3">
+                  <div>
+                    <h3 className="font-semibold text-lg">Art Stock Adjustment List</h3>
+                    <p className="text-xs text-gray-500">Total Records: {artAdjustments.length} · Blue = source art (stock OUT) · Green = destination art (stock IN)</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button disabled={listLoading} onClick={() => { setArtListPage(1); loadArtAdjustmentList(); }} className="rounded bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-50">Refresh</button>
+                    <button onClick={() => setShowArtList(false)} className="rounded bg-gray-700 px-3 py-2 text-sm text-white">Close ✕</button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-auto">
+                  {listLoading ? <div className="p-8 text-center">Loading...</div> : (
+                    <table className="min-w-full text-sm">
+                      <thead className="sticky top-0 bg-gray-50">
+                        <tr>{["ID", "Date", "Transfer Route (FROM → TO)", "Shade", "Size", "PCS Delta", "Transfer Ref", "Entry Type", "Actions"].map((h) => <th key={h} className="border-b px-3 py-3 text-left whitespace-nowrap">{h}</th>)}</tr>
+                      </thead>
+                      <tbody>
+                        {artAdjustments.slice((artListPage - 1) * LIST_PAGE_SIZE, artListPage * LIST_PAGE_SIZE).map((r) => {
+                          const transfer = getArtTransferDetails(r, artAdjustments);
+                          return (
+                            <tr key={r.id} className="hover:bg-gray-50">
+                              <td className="border-b px-3 py-2">{r.id}</td>
+                              <td className="border-b px-3 py-2 whitespace-nowrap">{r.adjDate || r.adj_date || "-"}</td>
+                              <td className="border-b px-3 py-2">
+                                <div className="flex items-center gap-2 whitespace-nowrap rounded-lg bg-slate-50 px-3 py-2">
+                                  <span className="text-xs font-bold text-slate-500">FROM</span>
+                                  <span className="text-base font-extrabold text-blue-700">{transfer.fromArt}</span>
+                                  <span className="text-xl font-black text-slate-500">➜</span>
+                                  <span className="text-xs font-bold text-slate-500">TO</span>
+                                  <span className="text-base font-extrabold text-green-700">{transfer.toArt}</span>
+                                </div>
+                              </td>
+                              <td className="border-b px-3 py-2">{r.shadeName || r.shade_name || "-"}</td>
+                              <td className="border-b px-3 py-2">{r.sizeName || r.size_name || "-"}</td>
+                              <td className={`border-b px-3 py-2 font-semibold ${toNum(r.pcsDelta ?? r.pcs_delta) < 0 ? "text-red-600" : "text-green-700"}`}>{toNum(r.pcsDelta ?? r.pcs_delta).toFixed(3)}</td>
+                              <td className="border-b px-3 py-2 whitespace-nowrap">{transfer.transferRef}</td>
+                              <td className="border-b px-3 py-2">
+                                <span className={`rounded px-2 py-1 text-xs font-semibold ${transfer.transferType === "OUT" ? "bg-red-100 text-red-700" : transfer.transferType === "IN" ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-700"}`}>{transfer.transferType}</span>
+                              </td>
+                              <td className="border-b px-3 py-2 whitespace-nowrap">
+                                <button disabled={loading} onClick={() => editArtAdjustment(r)} className="mr-1 rounded bg-amber-500 px-2 py-1 text-white">Edit</button>
+                                <button disabled={loading} onClick={() => deleteArtAdjustment(r)} className="rounded bg-red-600 px-2 py-1 text-white">Delete</button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {artAdjustments.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-gray-500">No art adjustments found.</td></tr>}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-gray-50 px-4 py-3">
+                  <span className="text-sm text-gray-600">Showing {artAdjustments.length ? (artListPage - 1) * LIST_PAGE_SIZE + 1 : 0}-{Math.min(artListPage * LIST_PAGE_SIZE, artAdjustments.length)} of {artAdjustments.length}</span>
+                  <div className="flex items-center gap-2">
+                    <button disabled={artListPage <= 1 || listLoading} onClick={() => setArtListPage((p) => Math.max(1, p - 1))} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">Previous</button>
+                    <span className="text-sm">Page {artListPage} of {Math.max(1, Math.ceil(artAdjustments.length / LIST_PAGE_SIZE))}</span>
+                    <button disabled={artListPage >= Math.ceil(artAdjustments.length / LIST_PAGE_SIZE) || listLoading} onClick={() => setArtListPage((p) => p + 1)} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">Next</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* MATERIAL LIST MODAL */}
+          {showMaterialList && tab === "MATERIAL" && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-3 sm:p-6" onClick={() => setShowMaterialList(false)}>
+              <div className="w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-xl bg-white shadow-2xl flex flex-col" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between gap-3 border-b bg-gray-100 px-4 py-3">
+                  <div>
+                    <h3 className="font-semibold text-lg">Material Stock Adjustment List</h3>
+                    <p className="text-xs text-gray-500">Total Records: {materialAdjustments.length}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button disabled={listLoading} onClick={() => { setMaterialListPage(1); loadMaterialAdjustmentList(); }} className="rounded bg-blue-600 px-3 py-2 text-sm text-white disabled:opacity-50">Refresh</button>
+                    <button onClick={() => setShowMaterialList(false)} className="rounded bg-gray-700 px-3 py-2 text-sm text-white">Close ✕</button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-auto">
+                  {listLoading ? <div className="p-8 text-center">Loading...</div> : (
+                    <table className="min-w-full text-sm">
+                      <thead className="sticky top-0 bg-gray-50">
+                        <tr>{["ID", "Date", "Group", "Material", "Shade", "Qty Delta", "Remarks", "Actions"].map((h) => <th key={h} className="border-b px-3 py-3 text-left whitespace-nowrap">{h}</th>)}</tr>
+                      </thead>
+                      <tbody>
+                        {materialAdjustments.slice((materialListPage - 1) * LIST_PAGE_SIZE, materialListPage * LIST_PAGE_SIZE).map((r) => {
+                          const gid = toNum(r.materialGroupId ?? r.material_group_id);
+                          const mid = toNum(r.materialId ?? r.material_id);
+                          return (
+                            <tr key={r.id} className="hover:bg-gray-50">
+                              <td className="border-b px-3 py-2">{r.id}</td>
+                              <td className="border-b px-3 py-2 whitespace-nowrap">{r.adjDate || r.adj_date || "-"}</td>
+                              <td className="border-b px-3 py-2">{matGroups.find((g) => g.id === gid)?.materialGroup || gid}</td>
+                              <td className="border-b px-3 py-2">{materials.find((m) => m.id === mid)?.materialName || mid}</td>
+                              <td className="border-b px-3 py-2">{r.shadeName ?? r.shade_name ?? "-"}</td>
+                              <td className="border-b px-3 py-2">{toNum(r.qtyDelta ?? r.qty_delta).toFixed(3)}</td>
+                              <td className="border-b px-3 py-2">{r.remarks || "-"}</td>
+                              <td className="border-b px-3 py-2 whitespace-nowrap">
+                                <button disabled={loading} onClick={() => editMaterialAdjustment(r)} className="mr-1 rounded bg-amber-500 px-2 py-1 text-white">Edit</button>
+                                <button disabled={loading} onClick={() => deleteMaterialAdjustment(r)} className="rounded bg-red-600 px-2 py-1 text-white">Delete</button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {materialAdjustments.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-gray-500">No material adjustments found.</td></tr>}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-gray-50 px-4 py-3">
+                  <span className="text-sm text-gray-600">Showing {materialAdjustments.length ? (materialListPage - 1) * LIST_PAGE_SIZE + 1 : 0}-{Math.min(materialListPage * LIST_PAGE_SIZE, materialAdjustments.length)} of {materialAdjustments.length}</span>
+                  <div className="flex items-center gap-2">
+                    <button disabled={materialListPage <= 1 || listLoading} onClick={() => setMaterialListPage((p) => Math.max(1, p - 1))} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">Previous</button>
+                    <span className="text-sm">Page {materialListPage} of {Math.max(1, Math.ceil(materialAdjustments.length / LIST_PAGE_SIZE))}</span>
+                    <button disabled={materialListPage >= Math.ceil(materialAdjustments.length / LIST_PAGE_SIZE) || listLoading} onClick={() => setMaterialListPage((p) => p + 1)} className="rounded border px-3 py-1.5 text-sm disabled:opacity-40">Next</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </Dashboard>

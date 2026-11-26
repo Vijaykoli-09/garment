@@ -14,8 +14,12 @@ interface InwardRow {
   receivedWeight?: string | number;
   wastage?: string | number;
   extraWt?: string | number;
+  // rateFND stores KYR + Dyeing (Sum) from Finishing Outward.
+  rateFND?: string | number;
+  knittingYarnRate?: string | number;
+  dyeingRate?: string | number;
+  // rate stores the manually entered Finishing Rate.
   rate?: string | number;
-  amount?: string | number;
 }
 
 interface Fabrication {
@@ -44,7 +48,9 @@ interface FabricStockRow {
   remainingStock: number;
   wastage: number;
   extraWeight: number;
-  amount: number;
+  averageRate: number;
+  rateWeightedTotal: number;
+  rateWeight: number;
   lastDate: string;
   entries: number;
 }
@@ -197,7 +203,9 @@ const FabricStockReport: React.FC = () => {
             remainingStock: 0,
             wastage: 0,
             extraWeight: 0,
-            amount: 0,
+            averageRate: 0,
+            rateWeightedTotal: 0,
+            rateWeight: 0,
             lastDate: "",
             entries: 0,
           });
@@ -210,7 +218,27 @@ const FabricStockReport: React.FC = () => {
           : toNum(row.weight);
         current.wastage += toNum(row.wastage);
         current.extraWeight += toNum(row.extraWt);
-        current.amount += toNum(row.amount);
+
+        // Final rate = (KYR + Dyeing Rate) + Finishing Rate.
+        // Finishing Inward saves KYR + Dyeing together in rateFND.
+        const kyrAndDyeing =
+          row.rateFND !== undefined &&
+          row.rateFND !== null &&
+          String(row.rateFND).trim() !== ""
+            ? toNum(row.rateFND)
+            : toNum(row.knittingYarnRate) + toNum(row.dyeingRate);
+        const finalRate = kyrAndDyeing + toNum(row.rate);
+        const rateWeight =
+          row.receivedWeight !== undefined &&
+          row.receivedWeight !== null &&
+          String(row.receivedWeight).trim() !== ""
+            ? toNum(row.receivedWeight)
+            : toNum(row.weight);
+
+        if (rateWeight > 0 && finalRate >= 0) {
+          current.rateWeightedTotal += finalRate * rateWeight;
+          current.rateWeight += rateWeight;
+        }
         current.entries += 1;
         if (docDate && (!current.lastDate || docDate > current.lastDate)) current.lastDate = docDate;
       });
@@ -227,7 +255,12 @@ const FabricStockReport: React.FC = () => {
         }
       });
     });
-    map.forEach((row) => { row.remainingStock = row.receivedWeight - row.consumption - row.kho; });
+    map.forEach((row) => {
+      row.remainingStock = row.receivedWeight - row.consumption - row.kho;
+      row.averageRate = row.rateWeight > 0
+        ? row.rateWeightedTotal / row.rateWeight
+        : 0;
+    });
     return Array.from(map.values()).sort((a, b) =>
       a.fabricName.localeCompare(b.fabricName, undefined, { sensitivity: "base" }) ||
       a.shade.localeCompare(b.shade, undefined, { sensitivity: "base" })
@@ -246,13 +279,18 @@ const FabricStockReport: React.FC = () => {
           remainingStock: acc.remainingStock + row.remainingStock,
           wastage: acc.wastage + row.wastage,
           extraWeight: acc.extraWeight + row.extraWeight,
-          amount: acc.amount + row.amount,
+          rateWeightedTotal: acc.rateWeightedTotal + row.rateWeightedTotal,
+          rateWeight: acc.rateWeight + row.rateWeight,
           entries: acc.entries + row.entries,
         }),
-        { rolls: 0, inwardWeight: 0, receivedWeight: 0, consumption: 0, kho: 0, remainingStock: 0, wastage: 0, extraWeight: 0, amount: 0, entries: 0 }
+        { rolls: 0, inwardWeight: 0, receivedWeight: 0, consumption: 0, kho: 0, remainingStock: 0, wastage: 0, extraWeight: 0, rateWeightedTotal: 0, rateWeight: 0, entries: 0 }
       ),
     [stockRows]
   );
+
+  const totalAverageRate = totals.rateWeight > 0
+    ? totals.rateWeightedTotal / totals.rateWeight
+    : 0;
 
   const toggleSelection = (value: string, selected: string[], setSelected: React.Dispatch<React.SetStateAction<string[]>>) => {
     setSelected((prev) => prev.includes(value) ? prev.filter((x) => x !== value) : [...prev, value]);
@@ -279,12 +317,12 @@ const FabricStockReport: React.FC = () => {
       return;
     }
     const rows = [
-      ["S.No.", "Fabric Name", "Shade", "Inward Weight", "Received Weight (Stock)", "Consumption", "KHO", "Remaining Stock", "Wastage", "Extra Weight", "Amount", "Entries"],
+      ["S.No.", "Fabric Name", "Shade", "Inward Weight", "Received Weight (Stock)", "Consumption", "KHO", "Remaining Stock", "Wastage", "Extra Weight", "Average Rate", "Entries"],
       ...stockRows.map((row, index) => [
         index + 1, row.fabricName, row.shade, row.inwardWeight, row.receivedWeight, row.consumption, row.kho, row.remainingStock,
-        row.wastage, row.extraWeight, row.amount, row.entries,
+        row.wastage, row.extraWeight, row.averageRate, row.entries,
       ]),
-      ["", "TOTAL", "", totals.inwardWeight, totals.receivedWeight, totals.consumption, totals.kho, totals.remainingStock, totals.wastage, totals.extraWeight, totals.amount, totals.entries],
+      ["", "TOTAL", "", totals.inwardWeight, totals.receivedWeight, totals.consumption, totals.kho, totals.remainingStock, totals.wastage, totals.extraWeight, totalAverageRate, totals.entries],
     ];
     const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
@@ -315,7 +353,7 @@ const FabricStockReport: React.FC = () => {
       <tr><td>${index + 1}</td><td>${esc(row.fabricName)}</td><td>${esc(row.shade || "-")}</td>
       <td class="num">${fmt(row.inwardWeight)}</td>
       <td class="num">${fmt(row.receivedWeight)}</td><td class="num">${fmt(row.consumption)}</td><td class="num">${fmt(row.kho)}</td><td class="num">${fmt(row.remainingStock)}</td><td class="num">${fmt(row.wastage)}</td>
-      <td class="num">${fmt(row.extraWeight)}</td><td class="num">${fmt(row.amount)}</td></tr>`).join("");
+      <td class="num">${fmt(row.extraWeight)}</td><td class="num">${fmt(row.averageRate)}</td></tr>`).join("");
     popup.document.write(`<!doctype html><html><head><title>Fabric Stock Report</title>
       <style>body{font-family:Arial,sans-serif;margin:18px;color:#111}h2{text-align:center;margin:0 0 6px}
       p{text-align:center;margin:0 0 16px;font-size:12px}table{width:100%;border-collapse:collapse;font-size:11px}
@@ -323,10 +361,10 @@ const FabricStockReport: React.FC = () => {
       @page{size:landscape;margin:10mm}</style></head><body><h2>Fabric Stock Report</h2>
       <p>Stock as on: ${esc(asOn || "All Dates")} | Grouped by Fabric Name + Shade (Lot No. and Size are not used)</p>
       <table><thead><tr><th>S.No.</th><th>Fabric Name</th><th>Shade</th><th>Inward Weight</th>
-      <th>Received Weight (Stock)</th><th>Consumption</th><th>KHO</th><th>Remaining Stock</th><th>Wastage</th><th>Extra Weight</th><th>Amount</th></tr></thead>
+      <th>Received Weight (Stock)</th><th>Consumption</th><th>KHO</th><th>Remaining Stock</th><th>Wastage</th><th>Extra Weight</th><th>Average Rate</th></tr></thead>
       <tbody>${bodyRows}</tbody><tfoot><tr><td></td><td>TOTAL</td><td></td><td class="num">${fmt(totals.inwardWeight)}</td><td class="num">${fmt(totals.receivedWeight)}</td><td class="num">${fmt(totals.consumption)}</td><td class="num">${fmt(totals.kho)}</td><td class="num">${fmt(totals.remainingStock)}</td>
       <td class="num">${fmt(totals.wastage)}</td><td class="num">${fmt(totals.extraWeight)}</td>
-      <td class="num">${fmt(totals.amount)}</td></tr></tfoot></table>
+      <td class="num">${fmt(totalAverageRate)}</td></tr></tfoot></table>
       <script>window.onload=function(){window.print();};</script></body></html>`);
     popup.document.close();
   };
@@ -338,7 +376,7 @@ const FabricStockReport: React.FC = () => {
           <div className="rounded-lg bg-white p-5 shadow">
             <div className="rounded bg-green-600 px-4 py-3 text-center text-white">
               <h1 className="text-xl font-bold">Fabric Stock Report</h1>
-              <p className="mt-1 text-sm">Fabric names from Fabrication Creation; stock quantities from saved Finishing Inward entries</p>
+              <p className="mt-1 text-sm">Stock quantities and weighted average rate from saved Finishing Inward entries</p>
             </div>
 
             <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -410,7 +448,7 @@ const FabricStockReport: React.FC = () => {
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold text-gray-800">Fabric Stock</h2>
-                  <p className="text-xs text-gray-600">Grouped by Fabric Name + Shade. Fabric Lot No. and Size are intentionally ignored.</p>
+                  <p className="text-xs text-gray-600">Grouped by Fabric Name + Shade. Average Rate = (KYR + Dyeing Sum + Finishing Rate), weighted by Received Weight.</p>
                 </div>
                 <div className="text-sm text-gray-600">As On: <strong>{asOn || "All Dates"}</strong></div>
               </div>
@@ -420,14 +458,14 @@ const FabricStockReport: React.FC = () => {
                 <div className="rounded border bg-slate-50 p-3"><p className="text-xs text-gray-600">Total Rolls</p><p className="text-xl font-bold">{fmt(totals.rolls)}</p></div>
                 <div className="rounded border bg-slate-50 p-3"><p className="text-xs text-gray-600">Inward Weight</p><p className="text-xl font-bold">{fmt(totals.inwardWeight)}</p></div>
                 <div className="rounded border bg-slate-50 p-3"><p className="text-xs text-gray-600">Received Weight / Stock</p><p className="text-xl font-bold">{fmt(totals.receivedWeight)}</p></div>
-                <div className="rounded border bg-slate-50 p-3"><p className="text-xs text-gray-600">Total Amount</p><p className="text-xl font-bold">{fmt(totals.amount)}</p></div>
+                <div className="rounded border bg-slate-50 p-3"><p className="text-xs text-gray-600">Average Rate</p><p className="text-xl font-bold">{fmt(totalAverageRate)}</p></div>
               </div>
 
               <div className="min-h-0 flex-1 overflow-auto rounded border">
                 <table className="min-w-full border-collapse text-sm">
                   <thead className="sticky top-0 bg-gray-100">
                     <tr>
-                      {["S.No.", "Fabric Name", "Shade", "Inward Weight", "Received Weight (Stock)", "Consumption", "KHO", "Remaining Stock", "Wastage", "Extra Weight", "Amount"].map((heading) => (
+                      {["S.No.", "Fabric Name", "Shade", "Inward Weight", "Received Weight (Stock)", "Consumption", "KHO", "Remaining Stock", "Wastage", "Extra Weight", "Average Rate"].map((heading) => (
                         <th key={heading} className="whitespace-nowrap border px-3 py-2 text-center font-semibold">{heading}</th>
                       ))}
                     </tr>
@@ -445,7 +483,7 @@ const FabricStockReport: React.FC = () => {
                         <td className="border px-3 py-2 text-right font-bold">{fmt(row.remainingStock)}</td>
                         <td className="border px-3 py-2 text-right">{fmt(row.wastage)}</td>
                         <td className="border px-3 py-2 text-right">{fmt(row.extraWeight)}</td>
-                        <td className="border px-3 py-2 text-right">{fmt(row.amount)}</td>
+                        <td className="border px-3 py-2 text-right font-semibold">{fmt(row.averageRate)}</td>
                       </tr>
                     ))}
                     {!stockRows.length && (
@@ -463,7 +501,7 @@ const FabricStockReport: React.FC = () => {
                         <td className="border px-3 py-2 text-right">{fmt(totals.remainingStock)}</td>
                         <td className="border px-3 py-2 text-right">{fmt(totals.wastage)}</td>
                         <td className="border px-3 py-2 text-right">{fmt(totals.extraWeight)}</td>
-                        <td className="border px-3 py-2 text-right">{fmt(totals.amount)}</td>
+                        <td className="border px-3 py-2 text-right">{fmt(totalAverageRate)}</td>
                       </tr>
                     )}
                   </tbody>

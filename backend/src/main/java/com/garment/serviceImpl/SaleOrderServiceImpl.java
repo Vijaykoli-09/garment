@@ -28,6 +28,7 @@ import com.garment.DTO.SaleOrderSizeDetailDTO;
 import com.garment.model.SaleOrder;
 import com.garment.model.SaleOrderRow;
 import com.garment.model.SaleOrderSizeDetail;
+import com.garment.model.Shade;
 import com.garment.model.Size;
 import com.garment.service.OrderSettleService;
 import com.garment.service.SaleOrderService;
@@ -114,35 +115,57 @@ public class SaleOrderServiceImpl implements SaleOrderService {
         so.setTotalPcs(totalPcs);
     }
 
-    private void fillRowFromMaps(SaleOrderRow row, Map<String,String> qtyMap, Map<String,String> rateMap){
+    private static String normalizeKey(String value) {
+        return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private void fillRowFromMaps(
+            SaleOrderRow row,
+            Map<String, String> qtyMap,
+            Map<String, String> rateMap,
+            Map<String, Optional<Size>> sizeCache) {
         Set<String> keys = new LinkedHashSet<>();
         keys.addAll(qtyMap.keySet());
         keys.addAll(rateMap.keySet());
 
         for (String name : keys) {
             if (name == null || name.isBlank()) continue;
+
+            String storedSizeName = name.trim();
+            String baseSizeName = storedSizeName.split("__", 2)[0].trim();
             int qty = toInt(qtyMap.get(name));
             BigDecimal rate = toBd(rateMap.get(name));
+
             SaleOrderSizeDetail sd = new SaleOrderSizeDetail();
-            sd.setRow(row);
-            sd.setSizeName(name);
-            Size size = sizeRepo.findBySizeNameIgnoreCase(name).orElse(null);
-            sd.setSize(size);
+            sd.setSizeName(storedSizeName);
+            Optional<Size> size = sizeCache.computeIfAbsent(
+                    normalizeKey(baseSizeName),
+                    key -> sizeRepo.findBySizeNameIgnoreCase(baseSizeName));
+
+            sd.setSize(size.orElse(null));
             sd.setQty(qty);
             sd.setRate(rate);
             row.addSize(sd);
         }
     }
 
-    private void setShade(SaleOrderRow row, String shadeName){
-        if (shadeName == null || shadeName.isBlank()) {
+    private void setShade(SaleOrderRow row, String shadeValue, Map<String, Shade> shadeIndex) {
+        if (shadeValue == null || shadeValue.isBlank()) {
             row.setShade(null);
             row.setShadeName(null);
             return;
         }
-        row.setShadeName(shadeName.trim());
-        shadeRepo.findByShadeNameIgnoreCase(row.getShadeName())
-                .ifPresentOrElse(row::setShade, () -> row.setShade(null));
+
+        String input = shadeValue.trim();
+        Shade resolved = shadeIndex.get(normalizeKey(input));
+        if (resolved != null) {
+            row.setShade(resolved);
+            row.setShadeName(resolved.getShadeName());
+        } else {
+            // Keep the supplied value for legacy or manually entered shade values.
+            row.setShade(null);
+            row.setShadeName(input);
+        }
     }
 
     private SaleOrder buildEntityFromSave(SaleOrderSaveDTO dto){
@@ -159,6 +182,16 @@ public class SaleOrderServiceImpl implements SaleOrderService {
         so.setRemarks(dto.getRemarks());
 
         List<SaleOrderSaveDTO.SaleOrderSaveRowDTO> rows = dto.getRows() != null ? dto.getRows() : List.of();
+        Map<String, Shade> shadeIndex = new HashMap<>();
+        for (Shade shade : shadeRepo.findAll()) {
+            if (shade.getShadeName() != null && !shade.getShadeName().isBlank()) {
+                shadeIndex.put(normalizeKey(shade.getShadeName()), shade);
+            }
+            if (shade.getShadeCode() != null && !shade.getShadeCode().isBlank()) {
+                shadeIndex.put(normalizeKey(shade.getShadeCode()), shade);
+            }
+        }
+        Map<String, Optional<Size>> sizeCache = new HashMap<>();
         int i = 1;
         for (SaleOrderSaveDTO.SaleOrderSaveRowDTO rr : rows) {
             if ((rr.getArtNo() == null || rr.getArtNo().isBlank())) continue;
@@ -170,12 +203,12 @@ public class SaleOrderServiceImpl implements SaleOrderService {
             r.setDescription(rr.getDescription());
             r.setPeti(toInt(rr.getPeti()));
             r.setRemarks(rr.getRemarks());
-            setShade(r, rr.getShade());
+            setShade(r, rr.getShade(), shadeIndex);
 
             Map<String,String> qtyMap = !safeMap(rr.getSizesQty()).isEmpty()
                     ? rr.getSizesQty() : safeMap(rr.getSizes()); // legacy fallback
             Map<String,String> rateMap = safeMap(rr.getSizesRate());
-            fillRowFromMaps(r, qtyMap, rateMap);
+            fillRowFromMaps(r, qtyMap, rateMap, sizeCache);
 
             so.addRow(r);
         }
@@ -199,26 +232,44 @@ public class SaleOrderServiceImpl implements SaleOrderService {
     }
 
     @Override
+    @Transactional
     public SaleOrderDTO update(Long id, SaleOrderSaveDTO dto) {
-        SaleOrder existing = repo.findById(id).orElseThrow(() -> new RuntimeException("Sale Order not found"));
+        if (dto == null) {
+            throw new IllegalArgumentException("Sale Order update data is required");
+        }
+
+        SaleOrder existing = repo.findById(id)
+                .orElseThrow(() -> new RuntimeException("Sale Order not found: " + id));
         SaleOrder fresh = buildEntityFromSave(dto);
 
-        existing.setOrderNo((dto.getOrderNo() == null || dto.getOrderNo().isBlank())
-                ? existing.getOrderNo()
-                : dto.getOrderNo().trim());
+        String requestedOrderNo = dto.getOrderNo() == null ? "" : dto.getOrderNo().trim();
+        if (!requestedOrderNo.isEmpty() && !requestedOrderNo.equals(existing.getOrderNo())) {
+            repo.findByOrderNo(requestedOrderNo).ifPresent(other -> {
+                if (!other.getId().equals(id)) {
+                    throw new IllegalArgumentException("Sale Order number already exists: " + requestedOrderNo);
+                }
+            });
+            existing.setOrderNo(requestedOrderNo);
+        }
+
         existing.setDated(fresh.getDated());
         existing.setDeliveryDate(fresh.getDeliveryDate());
         existing.setPartyId(fresh.getPartyId());
         existing.setPartyName(fresh.getPartyName());
         existing.setRemarks(fresh.getRemarks());
 
+        // Flush orphan removals before attaching replacement child rows.
+        // This avoids Hibernate collection/orphan-removal conflicts during updates.
         existing.getRows().clear();
-        for (SaleOrderRow nr : fresh.getRows()) {
-            nr.setId(null);
-            existing.addRow(nr);
+        repo.flush();
+
+        for (SaleOrderRow newRow : fresh.getRows()) {
+            newRow.setId(null);
+            existing.addRow(newRow);
         }
+
         applyTotals(existing);
-        SaleOrder saved = repo.save(existing);
+        SaleOrder saved = repo.saveAndFlush(existing);
         return toDto(saved);
     }
 
@@ -317,6 +368,18 @@ public class SaleOrderServiceImpl implements SaleOrderService {
             });
         }
 
+        // Resolve both canonical shade names and legacy shade codes. Older edited
+        // orders may have a shade code stored in shade_name from the previous edit flow.
+        Map<String, Shade> pendencyShadeIndex = new HashMap<>();
+        for (Shade shade : shadeRepo.findAll()) {
+            if (shade.getShadeName() != null && !shade.getShadeName().isBlank()) {
+                pendencyShadeIndex.put(normalizeKey(shade.getShadeName()), shade);
+            }
+            if (shade.getShadeCode() != null && !shade.getShadeCode().isBlank()) {
+                pendencyShadeIndex.put(normalizeKey(shade.getShadeCode()), shade);
+            }
+        }
+
         final Set<String> destFilter   = new HashSet<>(destinationsUpper == null ? List.of() : destinationsUpper);
         final Set<Long>   partyFilter  = new HashSet<>(partyIds == null ? List.of() : partyIds);
         final Set<String> artFilter    = new HashSet<>(artNosLower == null ? List.of() : artNosLower);
@@ -377,7 +440,9 @@ public class SaleOrderServiceImpl implements SaleOrderService {
                 // Shade
                 String shadeName = null;
                 if (row.getShadeName() != null && !row.getShadeName().isBlank()) {
-                    shadeName = row.getShadeName().trim();
+                    String storedShade = row.getShadeName().trim();
+                    Shade resolvedShade = pendencyShadeIndex.get(normalizeKey(storedShade));
+                    shadeName = resolvedShade != null ? resolvedShade.getShadeName() : storedShade;
                 } else if (row.getShade() != null) {
                     shadeName = Optional.ofNullable(row.getShade().getShadeName())
                             .orElse(row.getShade().getShadeCode());

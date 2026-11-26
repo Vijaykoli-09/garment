@@ -168,6 +168,8 @@ type TxType =
   | "OtherDispatch"
   | "PurchaseOrder"
   | "PurchaseEntry"
+  | "MaterialPurchaseOrder"
+  | "MaterialPurchaseEntry"
   | "PurchaseReturn"
   | "JobOutward"
   | "JobInward"
@@ -184,6 +186,10 @@ const txLabel = (t: TxType | "Opening") => {
       return "Purchase Order";
     case "PurchaseEntry":
       return "Purchase Entry";
+    case "MaterialPurchaseOrder":
+      return "Material Purchase Order";
+    case "MaterialPurchaseEntry":
+      return "Material Purchase Entry";
     case "PurchaseReturn":
       return "Purchase Return";
     case "JobOutward":
@@ -393,6 +399,8 @@ const routesReceipt = {
   otherDispatchChallans: "/other-dispatch-challan",
   purchaseOrders: "/purchase-orders",
   purchaseEntries: "/purchase-entry",
+  materialPurchaseOrders: "/purchase/orders/order-list",
+  materialPurchaseEntries: "/purchase/entry-item/paged",
   purchaseReturns: "/purchase-returns",
   payments: "/payment",
   paymentsFallback: "/payment/list",
@@ -535,6 +543,8 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
   const [accOtherDispatch, setAccOtherDispatch] = useState<OtherDispatchChallan[]>([]);
   const [accPurchaseOrders, setAccPurchaseOrders] = useState<PurchaseOrderDoc[]>([]);
   const [accPurchaseEntries, setAccPurchaseEntries] = useState<PurchaseEntryDoc[]>([]);
+  const [accMaterialPurchaseOrders, setAccMaterialPurchaseOrders] = useState<PurchaseOrderDoc[]>([]);
+  const [accMaterialPurchaseEntries, setAccMaterialPurchaseEntries] = useState<PurchaseEntryDoc[]>([]);
   const [accPurchaseReturns, setAccPurchaseReturns] = useState<PurchaseReturnDoc[]>([]);
   const [accJobInwards, setAccJobInwards] = useState<JobInwardChallanDoc[]>([]);
   const [accPayments, setAccPayments] = useState<PaymentDoc[]>([]);
@@ -577,6 +587,27 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
     }
   }, []);
 
+  const safeGetAllPages = useCallback(async (url: string): Promise<any[]> => {
+    try {
+      const first = await api.get(url, { params: { page: 0, size: 100 } });
+      if (Array.isArray(first.data)) return first.data;
+      const firstContent = Array.isArray(first.data?.content) ? first.data.content : [];
+      const totalPages = Number(first.data?.totalPages ?? 1);
+      if (totalPages <= 1) return firstContent;
+
+      const remaining = await Promise.all(
+        Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) =>
+          api.get(url, { params: { page: index + 1, size: 100 } })
+            .then((res) => Array.isArray(res.data?.content) ? res.data.content : [])
+            .catch(() => []),
+        ),
+      );
+      return [...firstContent, ...remaining.flat()];
+    } catch {
+      return [];
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     try {
       const [
@@ -590,6 +621,8 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
         odRaw,
         poRaw,
         peRaw,
+        mpoRaw,
+        mpeRaw,
         prRaw,
         jobInRaw,
         payRaw1,
@@ -604,6 +637,8 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
         safeGetArray(routesReceipt.otherDispatchChallans),
         safeGetArray(routesReceipt.purchaseOrders),
         safeGetArray(routesReceipt.purchaseEntries),
+        safeGetArray(routesReceipt.materialPurchaseOrders),
+        safeGetAllPages(routesReceipt.materialPurchaseEntries),
         safeGetArray(routesReceipt.purchaseReturns),
         safeGetArray(routesReceipt.jobInward),
         safeGetArray(routesReceipt.payments),
@@ -672,6 +707,34 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
         }),
       );
 
+      setAccMaterialPurchaseOrders(
+        (mpoRaw || []).map((po: any) => {
+          const items: any[] = Array.isArray(po.items) ? po.items : [];
+          const amount = toNum(po.totalAmount) || items.reduce((sum, item) => sum + toNum(item.amount), 0);
+          return {
+            id: Number(po.id),
+            orderNo: String(po.orderNo ?? ""),
+            date: po.date || "",
+            partyName: String(po.partyName ?? po.party?.partyName ?? "").trim(),
+            amount,
+          };
+        }).filter((po: PurchaseOrderDoc) => Number.isFinite(po.id) && po.partyName),
+      );
+
+      setAccMaterialPurchaseEntries(
+        (mpeRaw || []).map((entry: any) => {
+          const items: any[] = Array.isArray(entry.items) ? entry.items : [];
+          const amount = toNum(entry.totalAmount) || items.reduce((sum, item) => sum + toNum(item.amount), 0);
+          return {
+            id: Number(entry.id),
+            challanNo: String(entry.challanNo ?? ""),
+            date: entry.date || "",
+            partyName: String(entry.partyName ?? entry.party?.partyName ?? "").trim(),
+            amount,
+          };
+        }).filter((entry: PurchaseEntryDoc) => Number.isFinite(entry.id) && entry.partyName),
+      );
+
       setAccPurchaseReturns(
         (prRaw || []).map((r: any) => {
           const items: any[] = Array.isArray(r.items) ? r.items : [];
@@ -717,7 +780,7 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
     } catch (e) {
       console.error(e);
     }
-  }, [safeGetArray]);
+  }, [safeGetArray, safeGetAllPages]);
 
   // Receipt screen intentionally does not preload every master and ledger endpoint.
   // Full ledger data is loaded only when a Party is selected (FIFO requires it).
@@ -873,6 +936,8 @@ useEffect(() => {
         accOtherDispatch.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         accPurchaseOrders.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         accPurchaseEntries.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
+        accMaterialPurchaseOrders.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
+        accMaterialPurchaseEntries.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         accPurchaseReturns.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         accJobInwards.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         accPayments.forEach((x) => norm(x.partyName || "") === selectedPartyKey && pushTime(x.paymentDate || x.date || ""));
@@ -975,6 +1040,42 @@ useEffect(() => {
       });
     });
 
+    // Material Purchase Order (kept separate from normal Purchase Order).
+    accMaterialPurchaseOrders.forEach((po) => {
+      if (norm(po.partyName) !== selectedPartyKey) return;
+      const { debit, credit } = ledgerDrCr("PurchaseOrder", toNum(po.amount));
+      addEvent({
+        id: po.id,
+        date: String(po.date || "").slice(0, 10),
+        partyName: po.partyName || "",
+        brokerName: "",
+        orderNo: `Material PO - ${String(po.orderNo || "")}`,
+        mode: "",
+        debit,
+        credit,
+        type: "PurchaseOrder" as LedgerTxType,
+        docKey: `MaterialPurchaseOrder:${po.id}`,
+      });
+    });
+
+    // Material Purchase Entry (kept separate from normal Purchase Entry).
+    accMaterialPurchaseEntries.forEach((entry) => {
+      if (norm(entry.partyName) !== selectedPartyKey) return;
+      const { debit, credit } = ledgerDrCr("PurchaseEntry", toNum(entry.amount));
+      addEvent({
+        id: entry.id,
+        date: String(entry.date || "").slice(0, 10),
+        partyName: entry.partyName || "",
+        brokerName: "",
+        orderNo: `Material Entry - ${String(entry.challanNo || "")}`,
+        mode: "",
+        debit,
+        credit,
+        type: "PurchaseEntry" as LedgerTxType,
+        docKey: `MaterialPurchaseEntry:${entry.id}`,
+      });
+    });
+
     // PurchaseReturn
     accPurchaseReturns.forEach((pr) => {
       if (norm(pr.partyName) !== selectedPartyKey) return;
@@ -1071,6 +1172,8 @@ useEffect(() => {
     accOtherDispatch,
     accPurchaseOrders,
     accPurchaseEntries,
+    accMaterialPurchaseOrders,
+    accMaterialPurchaseEntries,
     accPurchaseReturns,
     accJobInwards,
     accPayments,
@@ -1172,7 +1275,11 @@ useEffect(() => {
       .map((b) => ({
         rowKey: b.docKey,
         docKey: b.docKey,
-        txType: (b.type as any) === "Opening" ? "Opening" : (b.type as any),
+        txType: String(b.docKey || "").startsWith("MaterialPurchaseOrder:")
+          ? "MaterialPurchaseOrder"
+          : String(b.docKey || "").startsWith("MaterialPurchaseEntry:")
+            ? "MaterialPurchaseEntry"
+            : (b.type as any) === "Opening" ? "Opening" : (b.type as any),
         docId: b.docKey.startsWith("Opening:") ? -1 : 0,
         docNo: b.docNo || (b.type === "Opening" ? "OPENING" : "-"),
         date: String(b.date || "").slice(0, 10),

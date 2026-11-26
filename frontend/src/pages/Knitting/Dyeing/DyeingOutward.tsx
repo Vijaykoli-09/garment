@@ -80,7 +80,6 @@ const DyeingOutward: React.FC = () => {
 
   const [partyList, setPartyList] = useState<any[]>([]);
   const [partyName, setPartyName] = useState<string>("");
-  const [selectedPartyId, setSelectedPartyId] = useState<number | null>(null);
   const [showPartyModal, setShowPartyModal] = useState(false);
   const [partySearchText, setPartySearchText] = useState("");
   const partySearchInputRef = useRef<HTMLInputElement>(null);
@@ -185,7 +184,6 @@ const DyeingOutward: React.FC = () => {
     try {
       const data: KnittingIssueToDyeingOutwardData = JSON.parse(raw);
 
-      if (data?.partyId) setSelectedPartyId(Number(data.partyId));
       if (data?.partyName) setPartyName(data.partyName);
       if (data?.dated && !dated) setDated(data.dated);
 
@@ -255,7 +253,7 @@ const DyeingOutward: React.FC = () => {
 
           roll: String(r.rolls ?? ""),
           weight: String(r.weight ?? ""),
-          receivedWeight: "",
+          receivedWeight: String(r.weight ?? ""),
           knittingYarnRate: String((knit + yarn).toFixed(2)),
 
           selected: true,
@@ -385,7 +383,6 @@ const DyeingOutward: React.FC = () => {
                 yarnRate: yarnRateFinal,
                 shortage: row.shortage ?? 0,
                 percentage: row.percentage ?? 0,
-                partyId: knitting.party?.id,
                 knittingInwardId,
                 knittingRowId,
               });
@@ -401,19 +398,18 @@ const DyeingOutward: React.FC = () => {
   };
 
   useEffect(() => {
-    if (yarnList.length > 0 && fabricationList.length > 0) {
-      loadKnittingLots();
-    }
+    // Load knitting source rows even when yarn/fabrication master data is empty
+    // or still loading. The lot list must not depend on rate-master availability.
+    void loadKnittingLots();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [yarnList, fabricationList, editingId]);
 
   useEffect(() => {
-    if (selectedPartyId) {
-      setFilteredKnittingLots(knittingLotList.filter((lot) => lot.partyId === selectedPartyId));
-    } else {
-      setFilteredKnittingLots(knittingLotList);
-    }
-  }, [selectedPartyId, knittingLotList]);
+    // Dyeing Outward is where the operator decides which dyeing party receives
+    // each knitting lot. Knitting's party is not the dyeing party, so never
+    // filter available knitting lots by selectedPartyId here.
+    setFilteredKnittingLots(knittingLotList);
+  }, [knittingLotList]);
 
   const generateChallanNo = async () => {
     try {
@@ -503,7 +499,6 @@ const DyeingOutward: React.FC = () => {
 
   const selectParty = (party: any) => {
     setPartyName(party.partyName);
-    setSelectedPartyId(party.id);
     setShowPartyModal(false);
     setSelectedLotKeys(new Set());
   };
@@ -567,7 +562,7 @@ const DyeingOutward: React.FC = () => {
 
         roll: String(lot.rolls),
         weight: String(lot.weight),
-        receivedWeight: "",
+        receivedWeight: String(lot.weight ?? ""),
         knittingYarnRate: String((knittingRate + yarnRate).toFixed(2)),
         selected: true,
       };
@@ -643,7 +638,6 @@ const DyeingOutward: React.FC = () => {
     setRows([]);
     addRow();
     setPartyName("");
-    setSelectedPartyId(null);
     setDated("");
     setNarration("");
     setVehicleNo("");
@@ -683,7 +677,7 @@ const DyeingOutward: React.FC = () => {
 
         roll: r.roll || "",
         weight: r.weight || "",
-        receivedWeight: String(r.receivedWeight ?? ""),
+        receivedWeight: String(r.receivedWeight ?? r.weight ?? ""),
         knittingYarnRate: r.knittingYarnRate || "",
         selected: true,
       }));

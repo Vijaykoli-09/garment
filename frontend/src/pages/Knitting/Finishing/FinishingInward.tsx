@@ -117,7 +117,8 @@ const FinishingInward: React.FC = () => {
   const [finishingOutwardDocs, setFinishingOutwardDocs] = useState<
     FinishingOutwardDoc[]
   >([]);
-  const [usedInwardLotNos, setUsedInwardLotNos] = useState<Set<string>>(new Set());
+  const [receivedByLotKey, setReceivedByLotKey] = useState<Map<string, number>>(new Map());
+  const [settledByLotKey, setSettledByLotKey] = useState<Map<string, number>>(new Map());
   const [showLotModal, setShowLotModal] = useState(false);
   const [lotSearchText, setLotSearchText] = useState("");
   const [lotSearchQuery, setLotSearchQuery] = useState("");
@@ -201,9 +202,9 @@ const FinishingInward: React.FC = () => {
 
         const u: RowData = { ...r, [field]: value };
 
-        // Amount = Weight × Finishing Rate
-        if (field === "rate" || field === "weight") {
-          u.amount = calculateAmount(u.rate, u.weight);
+        // Amount = Received Weight × Finishing Rate
+        if (field === "rate" || field === "receivedWeight") {
+          u.amount = calculateAmount(u.rate, u.receivedWeight);
         }
 
         const weightNum = parseFloat(u.weight) || 0;
@@ -240,6 +241,9 @@ const FinishingInward: React.FC = () => {
           }
         }
 
+        if (field === "weight" || field === "wastage") {
+          u.amount = calculateAmount(u.rate, u.receivedWeight);
+        }
         return u;
       })
     );
@@ -253,26 +257,36 @@ const FinishingInward: React.FC = () => {
       .catch(() => Swal.fire("Error", "Failed to load party list", "error"));
   }, []);
 
-  // Load source lots from Finishing Outward and exclude lots already saved in Finishing Inward.
+  // Load source lots with remaining balance after actual inward receipts and backend settlements.
   useEffect(() => {
     const loadSourceLots = async () => {
       try {
-        const [outwardRes, inwardRes] = await Promise.all([
+        const [outwardRes, inwardRes, settlementRes] = await Promise.all([
           api.get("/finishing-outwards"),
           api.get("/finishing-inwards"),
+          api.get("/finishing-outstanding-settlements").catch(() => ({ data: [] })),
         ]);
         const outwardDocs = Array.isArray(outwardRes.data) ? outwardRes.data : [];
         const inwardDocs = Array.isArray(inwardRes.data) ? inwardRes.data : [];
+        const settlements = Array.isArray(settlementRes.data) ? settlementRes.data : [];
         setFinishingOutwardDocs(outwardDocs);
-        const used = new Set<string>();
-        inwardDocs.forEach((doc: any) => {
-          (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-            const lotNo = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-            const fabric = String(row.itemName || row.item || row.fabric || row.fabricName || "").trim().toUpperCase();
-            if (lotNo) used.add(`${lotNo}|${fabric}`);
-          });
+        const normalize = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+        const keyOf = (party: any, lot: any, item: any) => `${normalize(party)}|${normalize(lot)}|${normalize(item)}`;
+        const received = new Map<string, number>();
+        inwardDocs.forEach((doc: any) => (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
+          const key = keyOf(doc.partyName, row.lotNo || row.fabricLotNo, row.itemName || row.item || row.fabric || row.fabricName);
+          const receivedValue = row.receivedWeight == null || String(row.receivedWeight).trim() === ""
+            ? Number(row.weight) || 0
+            : Number(row.receivedWeight) || 0;
+          received.set(key, (received.get(key) || 0) + receivedValue);
+        }));
+        const settled = new Map<string, number>();
+        settlements.forEach((item: any) => {
+          const key = keyOf(item.partyName, item.lotNo, item.itemName);
+          settled.set(key, (settled.get(key) || 0) + (Number(item.settledWeight) || 0));
         });
-        setUsedInwardLotNos(used);
+        setReceivedByLotKey(received);
+        setSettledByLotKey(settled);
       } catch (err) {
         console.error("Error loading Finishing Outward/Inward lots:", err);
         Swal.fire("Error", "Failed to load available lot numbers", "error");
@@ -293,26 +307,31 @@ const FinishingInward: React.FC = () => {
         const rowsArr: any[] = Array.isArray(s.rows) ? s.rows : [];
 
         // Refresh saved inward records here too: Issue To must not bypass duplicate-lot protection.
-        let usedLots = new Set<string>();
+        const normalize = (value: any) => String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+        const makeInwardKey = (party: any, lot: any, fabric: any) =>
+          `${normalize(party)}|${normalize(lot)}|${normalize(fabric)}`;
+        const usedLots = new Set<string>();
         try {
           const inwardRes = await api.get("/finishing-inwards");
           const inwardDocs = Array.isArray(inwardRes.data) ? inwardRes.data : [];
           inwardDocs.forEach((doc: any) => {
             (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-              const lotNo = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-              const fabric = String(row.itemName || row.item || row.fabric || row.fabricName || "").trim().toUpperCase();
-              if (lotNo) usedLots.add(`${lotNo}|${fabric}`);
+              const key = makeInwardKey(
+                doc.partyName,
+                row.lotNo || row.fabricLotNo,
+                row.itemName || row.item || row.fabric || row.fabricName
+              );
+              if (key.split("|")[1]) usedLots.add(key);
             });
           });
-          if (!cancelled) setUsedInwardLotNos(usedLots);
         } catch (loadError) {
           console.error("Could not refresh existing Finishing Inward lots:", loadError);
         }
 
         const sourceLotKey = (r: any) => {
-          const lotNo = String(r.lotNo || r.fabricLotNo || "").trim().toUpperCase();
-          const fabric = String(r.itemName || r.item || r.fabric || r.fabricName || "").trim().toUpperCase();
-          return lotNo ? `${lotNo}|${fabric}` : "";
+          const lotNo = normalize(r.lotNo || r.fabricLotNo);
+          const fabric = normalize(r.itemName || r.item || r.fabric || r.fabricName);
+          return lotNo ? makeInwardKey(hdr.partyName, lotNo, fabric) : "";
         };
         const duplicates = rowsArr.filter((r: any) => {
           const key = sourceLotKey(r);
@@ -381,6 +400,10 @@ const FinishingInward: React.FC = () => {
 
   // Lot picker: choose a saved Finishing Outward lot manually instead of auto-filling all rows on party selection.
   const openLotModal = (rowId: number) => {
+    if (!partyName.trim()) {
+      Swal.fire("Select Party", "Please select a Finishing Party before selecting lot numbers.", "warning");
+      return;
+    }
     setCurrentRowId(rowId);
     setLotSearchText("");
     setLotSearchQuery("");
@@ -420,57 +443,70 @@ const FinishingInward: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [showList]);
 
-  const availableOutwardLots = useMemo(() => {
+  const allAvailableOutwardLots = useMemo(() => {
     const currentLots = new Set(
-      rows
-        .filter((r) => r.id !== currentRowId)
+      rows.filter((r) => r.id !== currentRowId)
         .map((r) => `${String(r.lotNo || "").trim().toUpperCase()}|${String(r.itemName || "").trim().toUpperCase()}`)
-        .filter(Boolean)
     );
     const seen = new Set<string>();
-    const q = lotSearchQuery.trim().toLowerCase();
-    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
     const lots: any[] = [];
-
+    const normalize = (v: any) => String(v ?? "").trim().replace(/\s+/g, " ").toUpperCase();
     finishingOutwardDocs.forEach((doc) => {
-      if (partyName.trim() && String(doc.partyName || "").trim().toLowerCase() !== partyName.trim().toLowerCase()) return;
+      if (partyName.trim() && normalize(doc.partyName) !== normalize(partyName)) return;
       (Array.isArray(doc.rows) ? doc.rows : []).forEach((r: any) => {
         const lotNo = String(r.lotNo || r.fabricLotNo || "").trim();
-        const itemName = String(r.itemName || r.item || r.fabric || r.fabricName || "");
-        const key = `${lotNo.toUpperCase()}|${itemName.trim().toUpperCase()}`;
-        if (removedLotKeys.has(key) || !lotNo || usedInwardLotNos.has(key) || currentLots.has(key) || seen.has(key)) return;
-        const shade = String(r.shade || "");
+        const itemName = String(r.itemName || r.item || r.fabric || r.fabricName || "").trim();
+        const key = `${lotNo.toUpperCase()}|${itemName.toUpperCase()}`;
+        const balanceKey = `${normalize(doc.partyName)}|${normalize(lotNo)}|${normalize(itemName)}`;
+        const grossWeight = Number(r.weight) || 0;
+        const receivedWeight = receivedByLotKey.get(balanceKey) || 0;
+        const settledWeight = settledByLotKey.get(balanceKey) || 0;
+        const pendingWeight = Math.max(0, grossWeight - receivedWeight - settledWeight);
+        if (removedLotKeys.has(key) || !lotNo || pendingWeight <= 0.000001 || currentLots.has(key) || seen.has(key)) return;
         const rateFND = String(r.rateFND || sumRatesToString(r.knittingYarnRate, r.dyeingRate) || "");
         const candidate = {
-          // Lot numbers can repeat for different fabrics; use the composite key for React and selection state.
-          selectionKey: key,
-          lotNo,
-          itemName,
-          shade,
+          selectionKey: `${String(doc.id ?? doc._id ?? "doc")}|${key}`,
+          lotNo, itemName, shade: String(r.shade || ""),
           processing: String(r.processing || ""),
           rolls: r.rolls ?? r.roll ?? 0,
-          weight: r.weight ?? 0,
-          receivedWeight: r.receivedWeight ?? "",
+          weight: pendingWeight.toFixed(3),
+          originalWeight: grossWeight,
+          receivedWeight: pendingWeight.toFixed(3),
+          alreadyReceivedWeight: receivedWeight,
+          settledWeight,
           wastage: r.wastage ?? r.shortage ?? "",
           extraWt: r.extraWt ?? "",
           percentage: r.percentage ?? "",
           rateFND,
           partyName: doc.partyName || "",
         };
-        const hay = [candidate.lotNo, candidate.itemName, candidate.shade, candidate.processing, candidate.rolls, candidate.weight, candidate.wastage, candidate.percentage, candidate.rateFND, candidate.partyName].join(" ").toLowerCase();
-        if (tokens.every((t) => hay.includes(t))) {
-          seen.add(key);
-          lots.push(candidate);
-        }
+        seen.add(key);
+        lots.push(candidate);
       });
     });
     return lots;
-  }, [finishingOutwardDocs, usedInwardLotNos, rows, partyName, lotSearchQuery, currentRowId, removedLotKeys]);
+  }, [finishingOutwardDocs, receivedByLotKey, settledByLotKey, rows, partyName, currentRowId, removedLotKeys]);
+
+  // Search only filters what is displayed. Selected lots remain in the complete
+  // available collection, so searching/selecting multiple lots in sequence works.
+  const availableOutwardLots = useMemo(() => {
+    const q = lotSearchQuery.trim().toLowerCase();
+    if (!q) return allAvailableOutwardLots;
+    const tokens = q.split(/\\s+/).filter(Boolean);
+    return allAvailableOutwardLots.filter((lot: any) => {
+      const hay = [
+        lot.lotNo, lot.itemName, lot.shade, lot.processing, lot.rolls,
+        lot.weight, lot.alreadyReceivedWeight, lot.settledWeight,
+        lot.rateFND, lot.partyName,
+      ].join(" ").toLowerCase();
+      return tokens.every((token) => hay.includes(token));
+    });
+  }, [allAvailableOutwardLots, lotSearchQuery]);
 
   const allVisibleLotsSelected = availableOutwardLots.length > 0 && availableOutwardLots.every((lot) => selectedLotNos.has(lot.selectionKey));
 
   const addSelectedLotsToRow = (explicitLots?: any[]) => {
-    const selectedLots = explicitLots || availableOutwardLots.filter((lot) => selectedLotNos.has(lot.selectionKey));
+    const selectedLots = explicitLots || allAvailableOutwardLots.filter((lot) => selectedLotNos.has(lot.selectionKey));
     if (currentRowId === null || selectedLots.length === 0) {
       if (!selectedLots.length) Swal.fire("Info", "Please select at least one lot", "info");
       return;
@@ -496,7 +532,7 @@ const FinishingInward: React.FC = () => {
           percentage: String(lot.percentage ?? ""),
           rateFND: String(lot.rateFND || ""),
           rate,
-          amount: calculateAmount(rate, weight),
+          amount: calculateAmount(rate, String(lot.receivedWeight ?? weight)),
         };
       };
       next[target] = mapLot(next[target], selectedLots[0]);
@@ -617,17 +653,6 @@ const FinishingInward: React.FC = () => {
       );
 
       resetForm();
-      try {
-        const inwardRes = await api.get("/finishing-inwards");
-        const inwardDocs = Array.isArray(inwardRes.data) ? inwardRes.data : [];
-        const used = new Set<string>();
-        inwardDocs.forEach((doc: any) => (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-          const lotNo = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-          const fabric = String(row.itemName || row.item || row.fabric || row.fabricName || "").trim().toUpperCase();
-          if (lotNo) used.add(`${lotNo}|${fabric}`);
-        }));
-        setUsedInwardLotNos(used);
-      } catch (refreshError) { console.error("Could not refresh used inward lots:", refreshError); }
     } catch (err: any) {
       console.error("Save Error:", err);
       Swal.fire(
@@ -682,19 +707,6 @@ const FinishingInward: React.FC = () => {
       }
 
       resetForm();
-      try {
-        const inwardRes = await api.get("/finishing-inwards");
-        const inwardDocs = Array.isArray(inwardRes.data) ? inwardRes.data : [];
-        const used = new Set<string>();
-        inwardDocs.forEach((doc: any) => (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-          const lotNo = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-          const fabric = String(row.itemName || row.item || row.fabric || row.fabricName || "").trim().toUpperCase();
-          if (lotNo) used.add(`${lotNo}|${fabric}`);
-        }));
-        setUsedInwardLotNos(used);
-      } catch (refreshError) {
-        console.error("Could not refresh used inward lots after update:", refreshError);
-      }
     } catch (err: any) {
       console.error("Update Error:", err);
       Swal.fire(
@@ -1068,7 +1080,11 @@ const FinishingInward: React.FC = () => {
               <select
                 className="border p-1 rounded w-full text-sm focus:border-blue-500 bg-white"
                 value={partyName}
-                onChange={(e) => setPartyName(e.target.value)}
+                onChange={(e) => {
+                  setPartyName(e.target.value);
+                  setSelectedLotNos(new Set());
+                  setCurrentRowId(null);
+                }}
               >
                 <option value="">Select Finishing Party</option>
                 {partyList
@@ -1204,7 +1220,8 @@ const FinishingInward: React.FC = () => {
                           value={row.lotNo ?? ""}
                           readOnly
                           onClick={() => openLotModal(row.id)}
-                          className="w-full min-w-[110px] p-1 text-xs rounded border-none cursor-pointer bg-yellow-50"
+                          disabled={!partyName.trim()}
+                          className={`w-full min-w-[110px] p-1 text-xs rounded border-none ${partyName.trim() ? "cursor-pointer bg-yellow-50" : "cursor-not-allowed bg-gray-100"}`}
                           placeholder="Click to select"
                           title="Click to select lot from Finishing Outward"
                         />
@@ -1252,7 +1269,7 @@ const FinishingInward: React.FC = () => {
 
                       <td className="border p-1">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           value={row.rolls ?? ""}
                           onChange={(e) =>
                             handleChange(row.id, "rolls", e.target.value)
@@ -1263,7 +1280,7 @@ const FinishingInward: React.FC = () => {
 
                       <td className="border p-1">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           step="0.001"
                           value={row.weight ?? ""}
                           onChange={(e) =>
@@ -1273,14 +1290,14 @@ const FinishingInward: React.FC = () => {
                         />
                       </td>
                       <td className="border p-1">
-                        <input type="number" min="0" value={row.receivedWeight ?? ""}
+                        <input type="text" inputMode="decimal" min="0" value={row.receivedWeight ?? ""}
                           onChange={(e) => handleChange(row.id, "receivedWeight", e.target.value)}
                           className="w-full p-1 text-xs border rounded text-right" placeholder="Received" />
                       </td>
 
                       <td className="border p-1">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           step="0.001"
                           value={row.wastage ?? ""}
                           onChange={(e) =>
@@ -1292,7 +1309,7 @@ const FinishingInward: React.FC = () => {
 
                       <td className="border p-1">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           step="0.001"
                           value={row.extraWt ?? ""}
                           onChange={(e) =>
@@ -1316,7 +1333,7 @@ const FinishingInward: React.FC = () => {
 
                       <td className="border p-1">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           step="0.01"
                           value={row.rate ?? ""}
                           onChange={(e) =>
@@ -1417,7 +1434,7 @@ const FinishingInward: React.FC = () => {
           </div>
 
           {/* FINISHING OUTWARD LOT SELECTION MODAL */}
-      {showLotModal && (
+      {showLotModal && partyName.trim() && (
         <div className="fixed inset-0 bg-black bg-opacity-50 z-[110] flex justify-center items-center p-2">
           <div className="bg-white rounded-lg shadow-2xl overflow-hidden w-full max-w-5xl max-h-[85vh] flex flex-col">
             <div className="p-3 bg-gray-800 text-white font-bold text-lg flex items-center justify-between">
@@ -1455,16 +1472,16 @@ const FinishingInward: React.FC = () => {
                   <thead className="bg-gray-100 sticky top-0 z-10">
                     <tr>
                       <th className="p-2 border-b text-center"><input type="checkbox" checked={allVisibleLotsSelected} onChange={() => setSelectedLotNos((prev) => { const next = new Set(prev); if (allVisibleLotsSelected) availableOutwardLots.forEach((lot) => next.delete(lot.selectionKey)); else availableOutwardLots.forEach((lot) => next.add(lot.selectionKey)); return next; })} /></th>
-                      <th className="p-2 border-b text-left">Lot No</th><th className="p-2 border-b text-left">Fabrication</th><th className="p-2 border-b text-left">Shade</th><th className="p-2 border-b text-left">Party</th><th className="p-2 border-b text-right">Rolls</th><th className="p-2 border-b text-right">Weight</th><th className="p-2 border-b text-right">Wastage</th><th className="p-2 border-b text-right">%</th><th className="p-2 border-b text-right">Rate Sum</th><th className="p-2 border-b">Action</th>
+                      <th className="p-2 border-b text-left">Lot No</th><th className="p-2 border-b text-left">Fabrication</th><th className="p-2 border-b text-left">Shade</th><th className="p-2 border-b text-left">Party</th><th className="p-2 border-b text-right">Rolls</th><th className="p-2 border-b text-right">Outward Weight</th><th className="p-2 border-b text-right">Received</th><th className="p-2 border-b text-right">Settled</th><th className="p-2 border-b text-right">Pending Weight</th><th className="p-2 border-b text-right">Wastage</th><th className="p-2 border-b text-right">%</th><th className="p-2 border-b text-right">Rate Sum</th><th className="p-2 border-b">Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {availableOutwardLots.length === 0 ? (
-                      <tr><td colSpan={11} className="p-5 text-center text-gray-500">{finishingOutwardDocs.length === 0 ? "No Finishing Outward records found." : "No available lots found. Lots already used in Finishing Inward are hidden."}</td></tr>
+                      <tr><td colSpan={14} className="p-5 text-center text-gray-500">{finishingOutwardDocs.length === 0 ? "No Finishing Outward records found." : "No available lots found. Lots already used in Finishing Inward are hidden."}</td></tr>
                     ) : availableOutwardLots.map((lot) => (
                       <tr key={lot.selectionKey} className="border-b hover:bg-gray-50">
                         <td className="p-2 text-center"><input type="checkbox" checked={selectedLotNos.has(lot.selectionKey)} onChange={() => toggleLotSelect(lot.selectionKey)} /></td>
-                        <td className="p-2 whitespace-nowrap">{lot.lotNo}</td><td className="p-2">{lot.itemName}</td><td className="p-2">{lot.shade}</td><td className="p-2">{lot.partyName}</td><td className="p-2 text-right">{lot.rolls}</td><td className="p-2 text-right">{Number(lot.weight || 0).toFixed(3)}</td><td className="p-2 text-right">{String(lot.wastage ?? "")}</td><td className="p-2 text-right">{String(lot.percentage ?? "")}</td><td className="p-2 text-right">{lot.rateFND}</td>
+                        <td className="p-2 whitespace-nowrap">{lot.lotNo}</td><td className="p-2">{lot.itemName}</td><td className="p-2">{lot.shade}</td><td className="p-2">{lot.partyName}</td><td className="p-2 text-right">{lot.rolls}</td><td className="p-2 text-right">{Number(lot.originalWeight || 0).toFixed(3)}</td><td className="p-2 text-right text-blue-700">{Number(lot.alreadyReceivedWeight || 0).toFixed(3)}</td><td className="p-2 text-right text-orange-700">{Number(lot.settledWeight || 0).toFixed(3)}</td><td className="p-2 text-right font-bold text-green-700">{Number(lot.weight || 0).toFixed(3)}</td><td className="p-2 text-right">{String(lot.wastage ?? "")}</td><td className="p-2 text-right">{String(lot.percentage ?? "")}</td><td className="p-2 text-right">{lot.rateFND}</td>
                         <td className="p-2 text-right"><button type="button" onClick={() => addSelectedLotsToRow([lot])} className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded text-xs mr-1">Add</button><button type="button" onClick={() => { const k = `${String(lot.lotNo).trim().toUpperCase()}|${String(lot.itemName || "").trim().toUpperCase()}`; setRemovedLotKeys(prev => new Set(prev).add(k)); setSelectedLotNos(prev => { const n = new Set(prev); n.delete(lot.selectionKey); return n; }); }} className="bg-red-600 hover:bg-red-700 text-white px-2 py-1 rounded text-xs">Remove</button></td>
                       </tr>
                     ))}

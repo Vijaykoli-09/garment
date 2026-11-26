@@ -331,12 +331,20 @@ const FinishingOutward: React.FC = () => {
         ]);
         const inwardRecords = Array.isArray(inwardRes.data) ? inwardRes.data : [];
         const finishingRecords = Array.isArray(finishingRes.data) ? finishingRes.data : [];
-        const savedFinishingLotNos = new Set<string>();
+        const normalize = (value: any) =>
+          String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+        const makePartyLotFabricKey = (_party: any, lot: any, fabric: any) =>
+          `${normalize(lot)}|${normalize(fabric)}`;
+        const savedFinishingKeys = new Set<string>();
 
         finishingRecords.forEach((doc: any) => {
           (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-            const lot = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-            if (lot) savedFinishingLotNos.add(lot);
+            const key = makePartyLotFabricKey(
+              "",
+              row.lotNo || row.fabricLotNo,
+              row.itemName || row.item || row.fabric || row.fabricName
+            );
+            if (key.split("|")[1]) savedFinishingKeys.add(key);
           });
         });
 
@@ -345,13 +353,15 @@ const FinishingOutward: React.FC = () => {
           if (!Array.isArray(doc.rows)) return;
           doc.rows.forEach((row: any, rowIndex: number) => {
             const lotNo = String(row.fabricLotNo || row.lotNo || "").trim();
-            if (!lotNo || savedFinishingLotNos.has(lotNo.toUpperCase())) return;
-            // Never use lotNo alone as a row identity: multiple fabrics can share one lot number.
+            const fabricName = row.fabric || row.item || row.itemName || row.fabricName || "";
+            const savedKey = makePartyLotFabricKey("", lotNo, fabricName);
+            if (!lotNo || savedFinishingKeys.has(savedKey)) return;
+            // Same lot number is valid for a different fabric.
             const sourceDocumentKey = String(doc._id || doc.id || `doc-${docIndex}`);
             lots.push({
               selectionKey: `${sourceDocumentKey}:row-${rowIndex}`,
               fabricLotNo: lotNo,
-              fabric: row.fabric || row.item || row.itemName || row.fabricName || "",
+              fabric: fabricName,
               shade: row.shade || "",
               rolls: row.rolls ?? row.roll ?? 0,
               weight: row.weight ?? 0,
@@ -373,6 +383,10 @@ const FinishingOutward: React.FC = () => {
   }, []);
 
   const openLotModal = (rowId: number) => {
+    if (!partyName.trim()) {
+      Swal.fire("Select Party", "Please select a Finishing Party before selecting lot numbers.", "warning");
+      return;
+    }
     setCurrentRowId(rowId);
     setLotSearchText("");
     setSelectedLotKeys(new Set());
@@ -993,14 +1007,22 @@ const FinishingOutward: React.FC = () => {
     }
 
     // Check destination records before opening Finishing Inward.
-    let existingLots = new Set<string>();
+    const normalize = (value: any) =>
+      String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+    const makeInwardKey = (party: any, lot: any, fabric: any) =>
+      `${normalize(party)}|${normalize(lot)}|${normalize(fabric)}`;
+    const existingLots = new Set<string>();
     try {
       const inwardRes = await api.get("/finishing-inwards");
       const inwardDocs = Array.isArray(inwardRes.data) ? inwardRes.data : [];
       inwardDocs.forEach((doc: any) => {
         (Array.isArray(doc.rows) ? doc.rows : []).forEach((row: any) => {
-          const key = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-          if (key) existingLots.add(key);
+          const key = makeInwardKey(
+            doc.partyName,
+            row.lotNo || row.fabricLotNo,
+            row.itemName || row.item || row.fabric || row.fabricName
+          );
+          if (key.split("|")[1]) existingLots.add(key);
         });
       });
     } catch (err) {
@@ -1016,18 +1038,26 @@ const FinishingOutward: React.FC = () => {
       if (!retry.isConfirmed) return;
     }
 
+    const rowIssueKey = (r: RowData) =>
+      makeInwardKey(
+        headerToSend?.partyName || partyName,
+        r.lotNo,
+        r.itemName
+      );
     const duplicates = rowsToSend.filter((r) => {
-      const key = String(r.lotNo || "").trim().toUpperCase();
-      return key && existingLots.has(key);
+      const key = rowIssueKey(r);
+      return key.split("|")[1] !== "" && existingLots.has(key);
     });
-    const duplicateKeys = new Set(duplicates.map((r) => String(r.lotNo || "").trim().toUpperCase()));
+    const duplicateKeys = new Set(duplicates.map(rowIssueKey));
     const availableRows = rowsToSend.filter((r) => {
-      const key = String(r.lotNo || "").trim().toUpperCase();
-      return !key || !duplicateKeys.has(key);
+      const key = rowIssueKey(r);
+      return !key.split("|")[1] || !duplicateKeys.has(key);
     });
 
     if (duplicates.length > 0) {
-      const duplicateNames = Array.from(new Set(duplicates.map((r) => String(r.lotNo || "").trim()).filter(Boolean))).join(", ");
+      const duplicateNames = Array.from(new Set(
+        duplicates.map((r) => `${String(r.lotNo || "").trim()} (${String(r.itemName || "").trim() || "Fabric not specified"})`)
+      )).join(", ");
       if (availableRows.length === 0) {
         await Swal.fire({
           title: "Lot Already Exists",
@@ -1138,6 +1168,8 @@ const FinishingOutward: React.FC = () => {
                   setPartyId(id);
                   const selected = allParties.find((p) => String(p.id) === id);
                   setPartyName(selected?.partyName || "");
+                  setSelectedLotKeys(new Set());
+                  setCurrentRowId(null);
                 }}
                 className="border p-2 rounded w-full"
               >
@@ -1282,7 +1314,7 @@ const FinishingOutward: React.FC = () => {
 
                       <td className="border p-1 text-right">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           step="0.001"
                           value={row.weight}
                           onChange={(e) =>
@@ -1292,7 +1324,7 @@ const FinishingOutward: React.FC = () => {
                         />
                       </td>
                       <td className="border p-1">
-                        <input type="number" min="0" value={row.receivedWeight}
+                        <input type="text" inputMode="decimal" min="0" value={row.receivedWeight}
                           onChange={(e) => handleChange(row.id, "receivedWeight", e.target.value)}
                           className="w-full p-1 text-xs border rounded text-right" placeholder="Received" />
                       </td>
@@ -1313,7 +1345,7 @@ const FinishingOutward: React.FC = () => {
 
                       <td className="border p-1 text-right">
                         <input
-                          type="number"
+                          type="text" inputMode="decimal"
                           value={row.rolls}
                           onChange={(e) =>
                             handleChange(row.id, "rolls", e.target.value)
@@ -1444,7 +1476,7 @@ const FinishingOutward: React.FC = () => {
       </div>
 
       {/* LOT SELECTION MODAL */}
-      {showLotModal && (
+      {showLotModal && partyName.trim() && (
         <div className="fixed inset-0 bg-black bg-opacity-50 z-[100] flex justify-center items-center">
           <div className="bg-white rounded-lg shadow-2xl overflow-hidden w-full max-w-3xl max-h-[80vh] flex flex-col">
             <div className="p-3 bg-gray-800 text-white font-bold text-lg flex items-center justify-between">

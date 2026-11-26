@@ -2158,9 +2158,18 @@ const SaleOrder: React.FC = () => {
   }
 
   const openList = async () => {
-    setListSearch("")
-    setShowList(true)
-    await loadListPage(0, "")
+    try {
+      // Load party and agent masters before rendering the list columns.
+      // This keeps Station and Agent visible on the first View List open.
+      await Promise.all([loadParties(), loadPartyMasters()])
+
+      setListSearch("")
+      setShowList(true)
+      await loadListPage(0, "")
+    } catch (error) {
+      console.error("Failed to load Sale Order list master data", error)
+      Swal.fire("Error", "Failed to load Party / Agent details. Please try again.", "error")
+    }
   }
 
   useEffect(() => {
@@ -2217,8 +2226,11 @@ const SaleOrder: React.FC = () => {
           const sizeName = String(sd.sizeName || sd.size || "").trim()
           if (!sizeName) return
 
-          const groupName = getGroupNameFromSize(sd, sizeMaster)
-          const key = makeSizeKey(sizeName, groupName)
+          // The backend already stores grouped size keys such as "M__GROUP".
+          // Do not append the group a second time when an existing order is edited.
+          const key = sizeName.includes("__")
+            ? sizeName
+            : makeSizeKey(sizeName, getGroupNameFromSize(sd, sizeMaster))
 
           if (sd.qty !== undefined && sd.qty !== null && sd.qty !== "") {
             sizeQty[key] = String(sd.qty)
@@ -2232,7 +2244,9 @@ const SaleOrder: React.FC = () => {
           id: Date.now() + Math.random(),
           artSerial: r.artSerial || r.artSerialNo || r.artSerialNumber,
           artNo: String(r.artNo || ""),
-          shade: String(r.shade || r.shadeName || ""),
+          // shadeCode is an identifier; the save API expects the actual shade name.
+          // Keep the code only as a fallback for legacy rows without shadeName.
+          shade: String(r.shadeName || r.shade || ""),
           description: String(r.description || r.artName || ""),
           peti: r.peti !== undefined && r.peti !== null ? String(r.peti) : "",
           remarks: String(r.remarks || ""),

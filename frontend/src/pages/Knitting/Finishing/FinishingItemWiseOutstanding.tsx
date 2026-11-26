@@ -19,6 +19,7 @@ interface LotBalance {
   outstandingRolls: number
   outwardWeight: number
   inwardWeight: number
+  settledWeight: number
   outstandingWeight: number
 }
 
@@ -57,6 +58,8 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
   const [loading, setLoading] =
     useState(false)
+  const [showSettledModal, setShowSettledModal] = useState(false)
+  const [settledRows, setSettledRows] = useState<any[]>([])
 
   // Resolve shortened downstream names (e.g. "2 THREAD FLEECE")
   // to the original Fabrication Creation name (e.g. "RF / 2 THREAD FLEECE").
@@ -414,13 +417,11 @@ const FinishingItemWiseOutstanding: React.FC = () => {
       const [
         outwardRes,
         inwardRes,
+        settlementRes,
       ] = await Promise.all([
-        api.get(
-          "/finishing-outwards"
-        ),
-        api.get(
-          "/finishing-inwards"
-        ),
+        api.get("/finishing-outwards"),
+        api.get("/finishing-inwards"),
+        api.get("/finishing-outstanding-settlements"),
       ])
 
       const outwardData =
@@ -431,11 +432,9 @@ const FinishingItemWiseOutstanding: React.FC = () => {
           : []
 
       const inwardData =
-        Array.isArray(
-          inwardRes.data
-        )
-          ? inwardRes.data
-          : []
+        Array.isArray(inwardRes.data) ? inwardRes.data : []
+      const settlementData =
+        Array.isArray(settlementRes.data) ? settlementRes.data : []
 
       const partyNames =
         selectedPartyNames
@@ -496,6 +495,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
           inwardRolls: number
           outwardWeight: number
           inwardWeight: number
+          settledWeight: number
         }
       >()
 
@@ -579,6 +579,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                   inwardRolls: 0,
                   outwardWeight: 0,
                   inwardWeight: 0,
+                  settledWeight: 0,
                 })
               }
 
@@ -673,6 +674,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                   inwardRolls: 0,
                   outwardWeight: 0,
                   inwardWeight: 0,
+                  settledWeight: 0,
                 })
               }
 
@@ -685,13 +687,33 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                 ) || 0
 
               current.inwardWeight +=
-                Number.parseFloat(
-                  row.weight
-                ) || 0
+                (row.receivedWeight == null || String(row.receivedWeight).trim() === "")
+                  ? (Number.parseFloat(String(row.weight ?? "")) || 0)
+                  : (Number.parseFloat(String(row.receivedWeight)) || 0)
             }
           )
         }
       )
+
+      // ========================================================
+      // SETTLEMENTS
+      // ========================================================
+      const normalizeKeyPart = (value: any) => String(value ?? "").trim().replace(/\\s+/g, " ").toUpperCase()
+      settlementData.forEach((settlement: any) => {
+        if (!isWithinDateRange(settlement.settledAt)) return
+        const lotNo = String(settlement.lotNo || "").trim()
+        const itemName = resolveFabricName(settlement.itemName)
+        const partyName = String(settlement.partyName || "").trim()
+        if (!lotNo || !itemName) return
+        if (selectedLots.length > 0 && !selectedLots.includes(lotNo)) return
+        if (selectedItems.length > 0 && !selectedItems.includes(itemName)) return
+        if (selectedParties.length > 0 && !partyNames.some((name) => normalizeKeyPart(name) === normalizeKeyPart(partyName))) return
+        const key = makeKey(lotNo, itemName, partyName)
+        if (!map.has(key)) {
+          map.set(key, { lotNo, itemName, partyName, outwardRolls: 0, inwardRolls: 0, outwardWeight: 0, inwardWeight: 0, settledWeight: 0 })
+        }
+        map.get(key)!.settledWeight += Number(settlement.settledWeight) || 0
+      })
 
       // ========================================================
       // BALANCE
@@ -727,9 +749,11 @@ const FinishingItemWiseOutstanding: React.FC = () => {
             inwardWeight:
               value.inwardWeight,
 
+            settledWeight: value.settledWeight,
             outstandingWeight:
               value.outwardWeight -
-              value.inwardWeight,
+              value.inwardWeight -
+              value.settledWeight,
           })
         }
       )
@@ -785,6 +809,79 @@ const FinishingItemWiseOutstanding: React.FC = () => {
     }
   }
 
+  const refreshSettledRows = async () => {
+    const response = await api.get("/finishing-outstanding-settlements")
+    setSettledRows(Array.isArray(response.data) ? response.data : [])
+  }
+
+  const handleOpenSettled = async () => {
+    try {
+      await refreshSettledRows()
+      setShowSettledModal(true)
+    } catch (error) {
+      console.error("Failed to load settled finishing records", error)
+      Swal.fire("Error", "Failed to load settled list", "error")
+    }
+  }
+
+  const handleSettle = async (row: LotBalance) => {
+    if (reportType !== "lot") return
+    const result = await Swal.fire({
+      title: `Settle Lot ${row.lotNo}`,
+      text: `Pending weight: ${row.outstandingWeight.toFixed(3)} kg`,
+      input: "number",
+      inputLabel: "Enter weight to settle",
+      inputAttributes: { min: "0.001", max: String(row.outstandingWeight), step: "0.001" },
+      showCancelButton: true,
+      confirmButtonText: "Save Settlement",
+      preConfirm: (value) => {
+        const amount = Number(value)
+        if (!Number.isFinite(amount) || amount <= 0 || amount > row.outstandingWeight + 0.000001) {
+          Swal.showValidationMessage("Enter a weight greater than 0 and not more than pending weight")
+          return false
+        }
+        return amount
+      },
+    })
+    if (!result.isConfirmed || !result.value) return
+    try {
+      await api.post("/finishing-outstanding-settlements", {
+        partyName: row.partyName,
+        lotNo: row.lotNo,
+        itemName: row.itemName,
+        outwardWeight: row.outwardWeight,
+        receivedWeight: row.inwardWeight,
+        settledWeight: Number(result.value),
+      })
+      Swal.fire("Success", "Settlement saved. Pending weight updated.", "success")
+      await handleShow()
+    } catch (error: any) {
+      console.error("Settlement save failed", error)
+      Swal.fire("Error", error?.response?.data?.message || "Failed to save settlement", "error")
+    }
+  }
+
+  const handleDeleteSettlement = async (id: number) => {
+    const confirm = await Swal.fire({
+      title: "Delete settlement?",
+      text: "Deleted settled weight will be added back to pending outstanding.",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Delete",
+      confirmButtonColor: "#dc2626",
+    })
+    if (!confirm.isConfirmed) return
+    try {
+      await api.delete(`/finishing-outstanding-settlements/${id}`)
+      await refreshSettledRows()
+      Swal.fire("Deleted", "Settlement deleted; weight is pending again.", "success")
+      await handleShow()
+    } catch (error) {
+      console.error("Settlement delete failed", error)
+      Swal.fire("Error", "Failed to delete settlement", "error")
+    }
+  }
+
   // ============================================================
   // ITEM WISE SUMMARY
   // ============================================================
@@ -819,6 +916,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
                 outwardWeight: 0,
                 inwardWeight: 0,
+                settledWeight: 0,
                 outstandingWeight: 0,
               })
             }
@@ -840,6 +938,8 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
             current.inwardWeight +=
               row.inwardWeight
+
+            current.settledWeight += row.settledWeight
 
             current.outstandingWeight +=
               row.outstandingWeight
@@ -875,7 +975,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
   // ============================================================
   const displayData =
     (reportType === "item" ? itemWiseData : balanceData)
-      .filter((row) => Math.abs(Number(row.outstandingRolls) || 0) > 0.000001)
+      .filter((row) => Math.abs(Number(row.outstandingWeight) || 0) > 0.000001)
 
   // ============================================================
   // SEARCH FILTERS
@@ -931,31 +1031,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
   // ============================================================
   // TOTALS
   // ============================================================
-  const totalOutwardRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.outwardRolls,
-      0
-    )
-
-  const totalInwardRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.inwardRolls,
-      0
-    )
-
-  const totalOutstandingRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.outstandingRolls,
-      0
-    )
-
-  const totalOutwardWeight =
+const totalOutwardWeight =
     displayData.reduce(
       (sum, row) =>
         sum +
@@ -970,6 +1046,9 @@ const FinishingItemWiseOutstanding: React.FC = () => {
         row.inwardWeight,
       0
     )
+
+  const totalSettledWeight =
+    displayData.reduce((sum, row) => sum + row.settledWeight, 0)
 
   const totalOutstandingWeight =
     displayData.reduce(
@@ -1003,20 +1082,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
               <td>${row.itemName}</td>
               <td>${row.partyName}</td>
-
-              <td class="right">
-                ${row.outwardRolls}
-              </td>
-
-              <td class="right">
-                ${row.inwardRolls}
-              </td>
-
-              <td class="right bold">
-                ${row.outstandingRolls}
-              </td>
-
-              <td class="right">
+<td class="right">
                 ${row.outwardWeight.toFixed(
                   3
                 )}
@@ -1140,7 +1206,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
           <h1>${reportTitle}</h1>
 
           <div class="subtitle">
-            Outstanding = Outward - Inward
+            Outstanding = Outward - Inward - Settled
           </div>
 
           <div class="filters">
@@ -1203,13 +1269,9 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
                 <th>ITEM NAME</th>
                 <th>PARTY NAME</th>
-
-                <th>OUTWARD ROLLS</th>
-                <th>INWARD ROLLS</th>
-                <th>OUTSTANDING ROLLS</th>
-
-                <th>OUTWARD WEIGHT</th>
+<th>OUTWARD WEIGHT</th>
                 <th>INWARD WEIGHT</th>
+                <th>SETTLED WEIGHT</th>
                 <th>OUTSTANDING WEIGHT</th>
               </tr>
             </thead>
@@ -1231,20 +1293,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                 >
                   TOTAL:
                 </td>
-
-                <td class="right">
-                  ${totalOutwardRolls}
-                </td>
-
-                <td class="right">
-                  ${totalInwardRolls}
-                </td>
-
-                <td class="right">
-                  ${totalOutstandingRolls}
-                </td>
-
-                <td class="right">
+<td class="right">
                   ${totalOutwardWeight.toFixed(
                     3
                   )}
@@ -1254,6 +1303,10 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                   ${totalInwardWeight.toFixed(
                     3
                   )}
+                </td>
+
+                <td class="right">
+                  ${totalSettledWeight.toFixed(3)}
                 </td>
 
                 <td class="right">
@@ -1758,6 +1811,13 @@ const FinishingItemWiseOutstanding: React.FC = () => {
             </button>
 
             <button
+              onClick={handleOpenSettled}
+              className="px-6 py-2 bg-green-600 text-white border-2 border-green-600 rounded hover:bg-green-700 font-semibold"
+            >
+              View Settled
+            </button>
+
+            <button
               onClick={handleExit}
               className="px-10 py-2 bg-white border-2 border-gray-400 rounded hover:bg-gray-100 font-semibold"
             >
@@ -1813,7 +1873,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
               <div className="text-sm text-gray-600 mb-4 text-center">
                 <span className="font-semibold">
                   Outstanding =
-                  Outward - Inward
+                  Outward - Inward - Settled
                 </span>
               </div>
 
@@ -1913,20 +1973,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                         <th className="border border-blue-600 p-2">
                           PARTY NAME
                         </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
-                          OUTWARD ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
-                          INWARD ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
-                          OUTSTANDING ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
+<th className="border border-blue-600 p-2 text-right">
                           OUTWARD WEIGHT
                         </th>
 
@@ -1935,8 +1982,12 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                         </th>
 
                         <th className="border border-blue-600 p-2 text-right">
+                          SETTLED WEIGHT
+                        </th>
+                        <th className="border border-blue-600 p-2 text-right">
                           OUTSTANDING WEIGHT
                         </th>
+                        {reportType === "lot" && <th className="border border-blue-600 p-2">ACTION</th>}
 
                       </tr>
 
@@ -1979,33 +2030,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                                 row.partyName
                               }
                             </td>
-
-                            <td className="border border-gray-300 p-2 text-right">
-                              {
-                                row.outwardRolls
-                              }
-                            </td>
-
-                            <td className="border border-gray-300 p-2 text-right">
-                              {
-                                row.inwardRolls
-                              }
-                            </td>
-
-                            <td
-                              className={`border border-gray-300 p-2 text-right font-bold ${
-                                row.outstandingRolls <
-                                0
-                                  ? "text-red-600"
-                                  : "text-green-700"
-                              }`}
-                            >
-                              {
-                                row.outstandingRolls
-                              }
-                            </td>
-
-                            <td className="border border-gray-300 p-2 text-right">
+<td className="border border-gray-300 p-2 text-right">
                               {row.outwardWeight.toFixed(
                                 3
                               )}
@@ -2015,6 +2040,10 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                               {row.inwardWeight.toFixed(
                                 3
                               )}
+                            </td>
+
+                            <td className="border border-gray-300 p-2 text-right">
+                              {row.settledWeight.toFixed(3)}
                             </td>
 
                             <td
@@ -2029,6 +2058,13 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                                 3
                               )}
                             </td>
+                            {reportType === "lot" && (
+                              <td className="border border-gray-300 p-2 text-center">
+                                <button onClick={() => handleSettle(row)} className="px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700">
+                                  Settle
+                                </button>
+                              </td>
+                            )}
 
                           </tr>
                         )
@@ -2051,26 +2087,7 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                         >
                           TOTAL:
                         </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalOutwardRolls
-                          }
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalInwardRolls
-                          }
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalOutstandingRolls
-                          }
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
+<td className="border border-gray-300 p-2 text-right">
                           {totalOutwardWeight.toFixed(
                             3
                           )}
@@ -2080,6 +2097,10 @@ const FinishingItemWiseOutstanding: React.FC = () => {
                           {totalInwardWeight.toFixed(
                             3
                           )}
+                        </td>
+
+                        <td className="border border-gray-300 p-2 text-right">
+                          {totalSettledWeight.toFixed(3)}
                         </td>
 
                         <td className="border border-gray-300 p-2 text-right">
@@ -2128,6 +2149,50 @@ const FinishingItemWiseOutstanding: React.FC = () => {
 
               </div>
 
+            </div>
+          </div>
+        )}
+
+        {showSettledModal && (
+          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] p-3">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-6xl max-h-[85vh] overflow-auto p-5">
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-xl font-bold">Settled Finishing Outstanding</h3>
+                <button onClick={() => setShowSettledModal(false)} className="px-4 py-2 bg-gray-200 rounded">Close</button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-sm">
+                  <thead className="bg-gray-200">
+                    <tr>
+                      <th className="border p-2">Settlement Date</th>
+                      <th className="border p-2">Party</th>
+                      <th className="border p-2">Lot No</th>
+                      <th className="border p-2">Item</th>
+                      <th className="border p-2">Outward Weight</th>
+                      <th className="border p-2">Received Weight</th>
+                      <th className="border p-2">Settled Weight</th>
+                      <th className="border p-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {settledRows.map((item: any) => (
+                      <tr key={item.id}>
+                        <td className="border p-2">{item.settledAt ? new Date(item.settledAt).toLocaleString() : "-"}</td>
+                        <td className="border p-2">{item.partyName}</td>
+                        <td className="border p-2">{item.lotNo}</td>
+                        <td className="border p-2">{item.itemName}</td>
+                        <td className="border p-2 text-right">{Number(item.outwardWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-right">{Number(item.receivedWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-right font-bold">{Number(item.settledWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-center">
+                          <button onClick={() => handleDeleteSettlement(Number(item.id))} className="px-3 py-1 bg-red-600 text-white rounded">Delete</button>
+                        </td>
+                      </tr>
+                    ))}
+                    {settledRows.length === 0 && <tr><td colSpan={8} className="text-center p-4">No settled records</td></tr>}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

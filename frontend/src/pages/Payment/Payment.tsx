@@ -130,6 +130,8 @@ const routes = {
   otherDispatch: "/other-dispatch-challan",
   purchaseOrders: "/purchase-orders",
   purchaseEntry: "/purchase-entry",
+  materialPurchaseOrders: "/purchase/orders/order-list",
+  materialPurchaseEntries: "/purchase/entry-item/paged",
   purchaseReturns: "/purchase-returns",
   jobInward: "/job-inward-challan",
 };
@@ -276,6 +278,10 @@ const txLabel = (t: any): string => {
       return "Purchase Order";
     case "PurchaseEntry":
       return "Purchase Entry";
+    case "MaterialPurchaseOrder":
+      return "Material Purchase Order";
+    case "MaterialPurchaseEntry":
+      return "Material Purchase Entry";
     case "PurchaseReturn":
       return "Purchase Return";
     case "JobOutward":
@@ -409,6 +415,8 @@ type TxType =
   | "OtherDispatch"
   | "PurchaseOrder"
   | "PurchaseEntry"
+  | "MaterialPurchaseOrder"
+  | "MaterialPurchaseEntry"
   | "PurchaseReturn"
   | "JobInward"
   | "KnittingInward"
@@ -568,6 +576,8 @@ const processSearchRef = useRef<HTMLInputElement>(null);
   const [otherDispatchChallans, setOtherDispatchChallans] = useState<OtherDispatchChallan[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderDoc[]>([]);
   const [purchaseEntries, setPurchaseEntries] = useState<PurchaseEntryDoc[]>([]);
+  const [materialPurchaseOrders, setMaterialPurchaseOrders] = useState<PurchaseOrderDoc[]>([]);
+  const [materialPurchaseEntries, setMaterialPurchaseEntries] = useState<PurchaseEntryDoc[]>([]);
   const [purchaseReturns, setPurchaseReturns] = useState<PurchaseReturnDoc[]>([]);
   const [jobInwards, setJobInwards] = useState<JobInwardDoc[]>([]);
   const [knittingInwards, setKnittingInwards] = useState<KnittingInwardDoc[]>([]);
@@ -651,6 +661,8 @@ const processSearchRef = useRef<HTMLInputElement>(null);
         otherDispatchChallans.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         purchaseOrders.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         purchaseEntries.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
+        materialPurchaseOrders.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
+        materialPurchaseEntries.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         purchaseReturns.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         jobInwards.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
         knittingInwards.forEach((x) => norm(x.partyName) === selectedPartyKey && pushTime(x.date || ""));
@@ -763,6 +775,42 @@ const processSearchRef = useRef<HTMLInputElement>(null);
         credit,
         type: "PurchaseEntry" as LedgerTxType,
         docKey: `PurchaseEntry:${pe.id}`,
+      });
+    });
+
+    // Material Purchase Order (separate document source; same payable FIFO side as Purchase Order).
+    materialPurchaseOrders.forEach((po) => {
+      if (norm(po.partyName) !== selectedPartyKey) return;
+      const { debit, credit } = getDrCr("PurchaseOrder", toNum(po.amount));
+      addEvent({
+        id: po.id,
+        date: String(po.date || "").slice(0, 10),
+        partyName: po.partyName,
+        brokerName: "",
+        orderNo: `Material PO - ${String(po.orderNo || "")}`,
+        mode: "",
+        debit,
+        credit,
+        type: "PurchaseOrder" as LedgerTxType,
+        docKey: `MaterialPurchaseOrder:${po.id}`,
+      });
+    });
+
+    // Material Purchase Entry (separate document source; same payable FIFO side as Purchase Entry).
+    materialPurchaseEntries.forEach((pe) => {
+      if (norm(pe.partyName) !== selectedPartyKey) return;
+      const { debit, credit } = getDrCr("PurchaseEntry", toNum(pe.amount));
+      addEvent({
+        id: pe.id,
+        date: String(pe.date || "").slice(0, 10),
+        partyName: pe.partyName,
+        brokerName: "",
+        orderNo: `Material Entry - ${String(pe.challanNo || "")}`,
+        mode: "",
+        debit,
+        credit,
+        type: "PurchaseEntry" as LedgerTxType,
+        docKey: `MaterialPurchaseEntry:${pe.id}`,
       });
     });
 
@@ -881,6 +929,8 @@ const processSearchRef = useRef<HTMLInputElement>(null);
     otherDispatchChallans,
     purchaseOrders,
     purchaseEntries,
+    materialPurchaseOrders,
+    materialPurchaseEntries,
     purchaseReturns,
     jobInwards,
     knittingInwards,
@@ -981,7 +1031,11 @@ const processSearchRef = useRef<HTMLInputElement>(null);
       .map((b) => ({
         rowKey: b.docKey,
         docKey: b.docKey,
-        txType: (b.type as any) === "Opening" ? "Opening" : (b.type as any),
+        txType: String(b.docKey || "").startsWith("MaterialPurchaseOrder:")
+          ? "MaterialPurchaseOrder"
+          : String(b.docKey || "").startsWith("MaterialPurchaseEntry:")
+            ? "MaterialPurchaseEntry"
+            : (b.type as any) === "Opening" ? "Opening" : (b.type as any),
         docNo: b.docNo || (b.type === "Opening" ? "OPENING" : "-"),
         date: String(b.date || "").slice(0, 10),
         chargeAmount: +toNum(b.original).toFixed(2),
@@ -1431,6 +1485,27 @@ const loadPartySources = async (force = false) => {
   };
   
 
+  const safeGetAllPages = async (url: string): Promise<any[]> => {
+    try {
+      const first = await api.get(url, { params: { page: 0, size: 100 } });
+      if (Array.isArray(first.data)) return first.data;
+      const firstContent = Array.isArray(first.data?.content) ? first.data.content : [];
+      const totalPages = Number(first.data?.totalPages ?? 1);
+      if (totalPages <= 1) return firstContent;
+
+      const remaining = await Promise.all(
+        Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) =>
+          api.get(url, { params: { page: index + 1, size: 100 } })
+            .then((res) => Array.isArray(res.data?.content) ? res.data.content : [])
+            .catch(() => []),
+        ),
+      );
+      return [...firstContent, ...remaining.flat()];
+    } catch {
+      return [];
+    }
+  };
+
   const safeGetReceipts = async (): Promise<any[]> => {
     try {
       const r1 = await api.get<any[]>("/recipt");
@@ -1448,12 +1523,14 @@ const loadPartySources = async (force = false) => {
   try {
     setBalanceInfoLoading(true);
 
-    const [partyRaw, dcRaw, odcRaw, poRaw, peRaw, prRaw, jobInRaw, knittingInRaw] = await Promise.all([
+    const [partyRaw, dcRaw, odcRaw, poRaw, peRaw, mpoRaw, mpeRaw, prRaw, jobInRaw, knittingInRaw] = await Promise.all([
       safeGet<any[]>(routes.parties),
       safeGet<any[]>(routes.dispatch),
       safeGet<any[]>(routes.otherDispatch),
       safeGet<any[]>(routes.purchaseOrders),
       safeGet<any[]>(routes.purchaseEntry),
+      safeGet<any[]>(routes.materialPurchaseOrders),
+      safeGetAllPages(routes.materialPurchaseEntries),
       safeGet<any[]>(routes.purchaseReturns),
       safeGet<any[]>(routes.jobInward),
       safeGet<any[]>("/knitting/list"),
@@ -1525,6 +1602,34 @@ const loadPartySources = async (force = false) => {
           amount,
         };
       }),
+    );
+
+    setMaterialPurchaseOrders(
+      (Array.isArray(mpoRaw) ? mpoRaw : []).map((po: any) => {
+        const items: any[] = Array.isArray(po.items) ? po.items : [];
+        const amount = toNum(po.totalAmount) || items.reduce((sum, item) => sum + toNum(item.amount), 0);
+        return {
+          id: Number(po.id),
+          orderNo: String(po.orderNo ?? ""),
+          date: po.date || "",
+          partyName: String(po.partyName || po.party?.partyName || "").trim(),
+          amount,
+        };
+      }).filter((po: PurchaseOrderDoc) => Number.isFinite(po.id) && po.partyName),
+    );
+
+    setMaterialPurchaseEntries(
+      (Array.isArray(mpeRaw) ? mpeRaw : []).map((entry: any) => {
+        const items: any[] = Array.isArray(entry.items) ? entry.items : [];
+        const amount = toNum(entry.totalAmount) || items.reduce((sum, item) => sum + toNum(item.amount), 0);
+        return {
+          id: Number(entry.id),
+          challanNo: String(entry.challanNo ?? ""),
+          date: entry.date || "",
+          partyName: String(entry.partyName || entry.party?.partyName || "").trim(),
+          amount,
+        };
+      }).filter((entry: PurchaseEntryDoc) => Number.isFinite(entry.id) && entry.partyName),
     );
 
     setPurchaseReturns(
@@ -1724,6 +1829,8 @@ const loadPartySources = async (force = false) => {
   otherDispatchChallans.forEach((d) => add("OtherDispatch", d.date || "", d.netAmt, d.partyName));
   purchaseOrders.forEach((d) => add("PurchaseOrder", d.date || "", d.amount, d.partyName));
   purchaseEntries.forEach((d) => add("PurchaseEntry", d.date || "", d.amount, d.partyName));
+  materialPurchaseOrders.forEach((d) => add("PurchaseOrder", d.date || "", d.amount, d.partyName));
+  materialPurchaseEntries.forEach((d) => add("PurchaseEntry", d.date || "", d.amount, d.partyName));
   purchaseReturns.forEach((d) => add("PurchaseReturn", d.date || "", d.amount, d.partyName));
   jobInwards.forEach((d) => add("JobInward", d.date || "", d.amount, d.partyName));
 
@@ -1762,6 +1869,8 @@ const loadPartySources = async (force = false) => {
   otherDispatchChallans,
   purchaseOrders,
   purchaseEntries,
+  materialPurchaseOrders,
+  materialPurchaseEntries,
   purchaseReturns,
   jobInwards,
   savedRecords,

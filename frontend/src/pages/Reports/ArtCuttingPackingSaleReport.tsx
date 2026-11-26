@@ -423,12 +423,6 @@ const ArtCuttingPackingSaleReport: React.FC = () => {
           <div className="sticky top-0 z-30 border-b bg-white p-3">
             <h3 className="font-bold">SALE ORDER PENDING + CUTTING + ART Report (Size Wise)</h3>
             <p className="text-sm text-gray-600">As On: {asOn}</p>
-            <div className="mt-2 rounded border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-gray-800">
-              <span className="font-semibold">Selected:</span>{" "}
-              <span>Art No: {selectedArtNos.size ? artNoOptions.filter(a=>selectedArtNos.has(a.artNo)).map(a=>`${a.artNo}${a.artName?` (${a.artName})`:""}`).join(", ") : "All Arts"}</span>
-              {" | "}<span>Shade: {selectedShades.size ? shadeOptions.filter(s=>selectedShades.has(s.shadeCode || s.shadeName)).map(s=>s.shadeName).join(", ") : "All Shades"}</span>
-              {" | "}<span>Size: {selectedSizes.size ? sizeOptions.filter(s=>selectedSizes.has(s.serialNo)).map(s=>s.sizeName).join(", ") : "All Sizes"}</span>
-            </div>
           </div>
           <table className="min-w-full border-collapse text-sm">
             <thead className="sticky top-[64px] z-20 bg-gray-100"><tr>

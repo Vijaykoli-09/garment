@@ -43,7 +43,7 @@ public class DyeingInwardService {
                 row.setPercentage(rowDTO.getPercentage());
                 row.setKnittingYarnRate(rowDTO.getKnittingYarnRate());
                 row.setDyeingRate(rowDTO.getDyeingRate());
-                row.setAmount(rowDTO.getAmount());
+                row.setAmount(calculateAmount(rowDTO.getReceivedWeight(), rowDTO.getDyeingRate()));
                 dyeingInward.addRow(row);
             }
         }
@@ -74,11 +74,12 @@ public class DyeingInwardService {
                     row.setFabric(rowDTO.getFabric());
                     row.setRolls(rowDTO.getRolls());
                     row.setWeight(rowDTO.getWeight());
+                    row.setReceivedWeight(rowDTO.getReceivedWeight());
                     row.setShortage(rowDTO.getShortage());
                     row.setPercentage(rowDTO.getPercentage());
                     row.setKnittingYarnRate(rowDTO.getKnittingYarnRate());
                     row.setDyeingRate(rowDTO.getDyeingRate());
-                    row.setAmount(rowDTO.getAmount());
+                    row.setAmount(calculateAmount(rowDTO.getReceivedWeight(), rowDTO.getDyeingRate()));
                     dyeingInward.addRow(row);
                 }
             }
@@ -145,6 +146,20 @@ public class DyeingInwardService {
         dto.setDyeingRate(row.getDyeingRate());
         dto.setAmount(row.getAmount());
         return dto;
+    }
+
+    private String calculateAmount(String receivedWeightValue, String dyeingRateValue) {
+        try {
+            double receivedWeight = Double.parseDouble(
+                    receivedWeightValue == null || receivedWeightValue.isBlank() ? "0" : receivedWeightValue
+            );
+            double dyeingRate = Double.parseDouble(
+                    dyeingRateValue == null || dyeingRateValue.isBlank() ? "0" : dyeingRateValue
+            );
+            return String.format(java.util.Locale.ROOT, "%.2f", receivedWeight * dyeingRate);
+        } catch (NumberFormatException ex) {
+            return "0.00";
+        }
     }
 
     private LocalDate parseDate(String dateString) {

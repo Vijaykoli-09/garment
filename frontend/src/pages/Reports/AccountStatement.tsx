@@ -75,6 +75,22 @@ interface PurchaseEntryDoc {
   amount: number;
 }
 
+interface MaterialPurchaseOrderDoc {
+  id: number;
+  orderNo: string;
+  date?: string;
+  partyName: string;
+  amount: number;
+}
+
+interface MaterialPurchaseEntryDoc {
+  id: number;
+  challanNo: string;
+  date?: string;
+  partyName: string;
+  amount: number;
+}
+
 interface PurchaseReturnDoc {
   id: number;
   challanNo: string;
@@ -149,8 +165,13 @@ type BaseTransaction = {
   type: TxType;
 
   // Display-only category for documents that reuse an existing ledger direction.
-  // Knitting Outward behaves like a payable/purchase bill (Credit side).
-  ledgerType?: "KnittingInward" | "DyeingInward" | "FinishingInward";
+  // Material purchase documents keep their own filter while using the existing purchase credit direction.
+  ledgerType?:
+    | "KnittingInward"
+    | "DyeingInward"
+    | "FinishingInward"
+    | "MaterialPurchaseOrder"
+    | "MaterialPurchaseEntry";
 
   // ✅ stable docKey for FIFO + manual paid + purple highlight
   docKey?: string;
@@ -267,11 +288,18 @@ const typeLabel = (t: TxType): string => {
 
 const displayTypeLabel = (row: {
   type: TxType;
-  ledgerType?: "KnittingInward" | "DyeingInward" | "FinishingInward";
+  ledgerType?:
+    | "KnittingInward"
+    | "DyeingInward"
+    | "FinishingInward"
+    | "MaterialPurchaseOrder"
+    | "MaterialPurchaseEntry";
 }) => {
   if (row.ledgerType === "KnittingInward") return "Knitting Inward Challan";
   if (row.ledgerType === "DyeingInward") return "Dyeing Inward Challan";
   if (row.ledgerType === "FinishingInward") return "Finishing Inward Challan";
+  if (row.ledgerType === "MaterialPurchaseOrder") return "Material Purchase Order";
+  if (row.ledgerType === "MaterialPurchaseEntry") return "Material Purchase Entry";
   return typeLabel(row.type);
 };
 
@@ -343,6 +371,8 @@ const AccountStatement: React.FC = () => {
   const [dispatchReturnChallans, setDispatchReturnChallans] = useState<DispatchReturnChallan[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderDoc[]>([]);
   const [purchaseEntries, setPurchaseEntries] = useState<PurchaseEntryDoc[]>([]);
+  const [materialPurchaseOrders, setMaterialPurchaseOrders] = useState<MaterialPurchaseOrderDoc[]>([]);
+  const [materialPurchaseEntries, setMaterialPurchaseEntries] = useState<MaterialPurchaseEntryDoc[]>([]);
   const [purchaseReturns, setPurchaseReturns] = useState<PurchaseReturnDoc[]>([]);
   const [jobInwards, setJobInwards] = useState<JobInwardChallanDoc[]>([]);
   const [knittingInwards, setKnittingInwards] = useState<KnittingInwardChallanDoc[]>([]);
@@ -385,7 +415,14 @@ const AccountStatement: React.FC = () => {
 
   const [pendingOnly, setPendingOnly] = useState(false);
 
-  type TxFilter = "all" | TxType | "KnittingInward" | "DyeingInward" | "FinishingInward";
+  type TxFilter =
+  | "all"
+  | TxType
+  | "KnittingInward"
+  | "DyeingInward"
+  | "FinishingInward"
+  | "MaterialPurchaseOrder"
+  | "MaterialPurchaseEntry";
   const [transactions, setTransactions] = useState<BaseTransaction[]>([]);
   const [transactionFilter, setTransactionFilter] = useState<TxFilter>("all");
 
@@ -449,19 +486,58 @@ const AccountStatement: React.FC = () => {
       }
     };
 
+    // Read every page for both Purchase Entry lists so the statement includes
+    // complete history, not only the first page shown in the UI.
+    const safeGetAllPages = async (url: string): Promise<any[]> => {
+      try {
+        const pageSize = 100;
+        const firstResponse = await api.get<any>(url, {
+          params: { page: 0, size: pageSize },
+        });
+        const firstData = firstResponse.data;
+
+        if (Array.isArray(firstData)) return firstData;
+
+        const allRows: any[] = Array.isArray(firstData?.content)
+          ? [...firstData.content]
+          : [];
+        const totalPages = Math.max(1, Number(firstData?.totalPages) || 1);
+
+        for (let page = 1; page < totalPages; page += 1) {
+          const pageResponse = await api.get<any>(url, {
+            params: { page, size: pageSize },
+          });
+          const pageRows = Array.isArray(pageResponse.data?.content)
+            ? pageResponse.data.content
+            : [];
+          allRows.push(...pageRows);
+        }
+
+        return allRows;
+      } catch (error) {
+        console.error(`Failed to load records from ${url}:`, error);
+        return [];
+      }
+    };
+
     (async () => {
       setLoading(true);
       setError(null);
       try {
-        const [partyRaw, agentRaw, dcRaw, drcRaw, odcRaw, poRaw, peRaw, prRaw, payRaw, jobInRaw, knittingInRaw, dyeingInRaw, finishingInRaw] =
-          await Promise.all([
+        const [
+          partyRaw, agentRaw, dcRaw, drcRaw, odcRaw,
+          poRaw, peRaw, materialPoRaw, materialPeRaw,
+          prRaw, payRaw, jobInRaw, knittingInRaw, dyeingInRaw, finishingInRaw,
+        ] = await Promise.all([
             safeGet<Party[]>("/party/all"),
             safeGet<Agent[]>("/agent/list"),
             safeGet<any[]>("/dispatch-challan"),
             safeGet<any[]>("/dispatch-return-challan"),
             safeGet<any[]>("/other-dispatch-challan"),
             safeGet<any[]>("/purchase-orders"),
-            safeGet<any[]>("/purchase-entry"),
+            safeGetAllPages("/purchase-entry/paged"),
+            safeGet<any[]>("/purchase/orders/order-list"),
+            safeGetAllPages("/purchase/entry-item/paged"),
             safeGet<any[]>("/purchase-returns"),
             safeGet<any[]>("/payment"),
             safeGet<any[]>("/job-inward-challan"),
@@ -517,7 +593,11 @@ const AccountStatement: React.FC = () => {
         setPurchaseOrders(
           (Array.isArray(poRaw) ? poRaw : []).map((po: any) => {
             const items: any[] = Array.isArray(po.items) ? po.items : [];
-            const amount = items.reduce((s, it) => s + (parseFloat(it.amount ?? 0) || 0), 0);
+            const calculatedAmount = items.reduce(
+              (sum, item) => sum + toNum(item.amount),
+              0,
+            );
+            const amount = toNum(po.totalAmount ?? po.totalAmt ?? po.amount) || calculatedAmount;
             return {
               id: po.id,
               orderNo: String(po.orderNo ?? ""),
@@ -531,15 +611,51 @@ const AccountStatement: React.FC = () => {
         setPurchaseEntries(
           (Array.isArray(peRaw) ? peRaw : []).map((e: any) => {
             const items: any[] = Array.isArray(e.items) ? e.items : [];
-            const amount = items.reduce((s, it) => s + (parseFloat(it.amount ?? 0) || 0), 0);
+            const calculatedAmount = items.reduce(
+              (sum, item) => sum + toNum(item.amount),
+              0,
+            );
+            // The paged Purchase Entry list already supplies totalAmount.
+            // Use it first because list rows may not include the item collection.
+            const amount = toNum(e.totalAmount ?? e.totalAmt ?? e.amount) || calculatedAmount;
             return {
               id: e.id,
               challanNo: String(e.challanNo ?? ""),
-              date: e.date || "",
+              date: e.date || e.entryDate || "",
               partyName: e.partyName || e.party?.partyName || "",
               amount,
             };
           }),
+        );
+
+        // Material Purchase Order is a separate module from the normal Purchase Order.
+        setMaterialPurchaseOrders(
+          (Array.isArray(materialPoRaw) ? materialPoRaw : []).map((po: any) => {
+            const items: any[] = Array.isArray(po.items) ? po.items : [];
+            const calculatedAmount = items.reduce((sum, item) => sum + toNum(item.amount), 0);
+            return {
+              id: Number(po.id),
+              orderNo: String(po.orderNo ?? ""),
+              date: po.date || po.dated || "",
+              partyName: po.partyName || po.party?.partyName || partyIdToName.get(String(po.partyId ?? "")) || "",
+              amount: toNum(po.totalAmount ?? po.totalAmt ?? po.amount) || calculatedAmount,
+            };
+          }).filter((po: MaterialPurchaseOrderDoc) => Number.isFinite(po.id) && po.partyName),
+        );
+
+        // Material Purchase Entry is separate from the normal Purchase Entry.
+        setMaterialPurchaseEntries(
+          (Array.isArray(materialPeRaw) ? materialPeRaw : []).map((entry: any) => {
+            const items: any[] = Array.isArray(entry.items) ? entry.items : [];
+            const calculatedAmount = items.reduce((sum, item) => sum + toNum(item.amount), 0);
+            return {
+              id: Number(entry.id),
+              challanNo: String(entry.challanNo ?? ""),
+              date: entry.date || entry.entryDate || entry.dated || "",
+              partyName: entry.partyName || entry.party?.partyName || partyIdToName.get(String(entry.partyId ?? "")) || "",
+              amount: toNum(entry.totalAmount ?? entry.totalAmt ?? entry.amount) || calculatedAmount,
+            };
+          }).filter((entry: MaterialPurchaseEntryDoc) => Number.isFinite(entry.id) && entry.partyName),
         );
 
         setPurchaseReturns(
@@ -758,6 +874,8 @@ const AccountStatement: React.FC = () => {
     dispatchReturnChallans.forEach((d) => add(getBrokerNameForDoc(d), d.partyName));
     purchaseOrders.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
     purchaseEntries.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
+    materialPurchaseOrders.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
+    materialPurchaseEntries.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
     purchaseReturns.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
     jobInwards.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
     knittingInwards.forEach((d) => add(getBrokerFromPartyName(d.partyName), d.partyName));
@@ -785,6 +903,8 @@ const AccountStatement: React.FC = () => {
     dispatchReturnChallans,
     purchaseOrders,
     purchaseEntries,
+    materialPurchaseOrders,
+    materialPurchaseEntries,
     purchaseReturns,
     jobInwards,
     knittingInwards,
@@ -927,7 +1047,12 @@ const AccountStatement: React.FC = () => {
       type Doc = {
         source: TxType;
         // Knitting Outward reuses PurchaseEntry accounting direction internally.
-        ledgerType?: "KnittingInward" | "DyeingInward" | "FinishingInward";
+        ledgerType?:
+          | "KnittingInward"
+          | "DyeingInward"
+          | "FinishingInward"
+          | "MaterialPurchaseOrder"
+          | "MaterialPurchaseEntry";
         id: number;
         date: string;
         number: string;
@@ -1049,6 +1174,38 @@ const AccountStatement: React.FC = () => {
           brokerName: bName,
           amount: toNum(pe.amount),
           docKey: makeDocKey("PurchaseEntry", pe.id),
+        });
+      });
+
+      materialPurchaseOrders.forEach((po) => {
+        const bName = getBrokerFromPartyName(po.partyName);
+        if (!brokerOk(bName) || !partyOk(po.partyName)) return;
+        docs.push({
+          source: "PurchaseOrder",
+          ledgerType: "MaterialPurchaseOrder",
+          id: po.id,
+          date: po.date || fromDate,
+          number: po.orderNo,
+          partyName: po.partyName,
+          brokerName: bName,
+          amount: toNum(po.amount),
+          docKey: `MaterialPurchaseOrder:${po.id}`,
+        });
+      });
+
+      materialPurchaseEntries.forEach((entry) => {
+        const bName = getBrokerFromPartyName(entry.partyName);
+        if (!brokerOk(bName) || !partyOk(entry.partyName)) return;
+        docs.push({
+          source: "PurchaseEntry",
+          ledgerType: "MaterialPurchaseEntry",
+          id: entry.id,
+          date: entry.date || fromDate,
+          number: entry.challanNo,
+          partyName: entry.partyName,
+          brokerName: bName,
+          amount: toNum(entry.amount),
+          docKey: `MaterialPurchaseEntry:${entry.id}`,
         });
       });
 
@@ -1793,7 +1950,13 @@ const AccountStatement: React.FC = () => {
     let rows = rowsFinal;
 
     // Process inward rows use JobInward for FIFO direction but keep their own UI filter.
-    if (transactionFilter === "KnittingInward" || transactionFilter === "DyeingInward" || transactionFilter === "FinishingInward") {
+    if (
+      transactionFilter === "KnittingInward" ||
+      transactionFilter === "DyeingInward" ||
+      transactionFilter === "FinishingInward" ||
+      transactionFilter === "MaterialPurchaseOrder" ||
+      transactionFilter === "MaterialPurchaseEntry"
+    ) {
       rows = rows.filter((r) => r.ledgerType === transactionFilter);
     } else if (transactionFilter !== "all") {
       rows = rows.filter((r) => r.type === transactionFilter);
@@ -1814,9 +1977,17 @@ const AccountStatement: React.FC = () => {
 
         if ((b as any)?.manualPaidEffective) continue;
 
-        // Custom process-inward rows use JobInward inside FIFO, so isolate them by ledgerType.
+        // Custom display categories share an accounting type in FIFO; isolate by docKey.
+        const billDocKey = String((b as any)?.docKey || "");
         if (transactionFilter === "KnittingInward" || transactionFilter === "DyeingInward" || transactionFilter === "FinishingInward") continue;
-        if (transactionFilter !== "all" && (b as any)?.type !== transactionFilter) continue;
+        if (transactionFilter === "MaterialPurchaseOrder" && !billDocKey.startsWith("MaterialPurchaseOrder:")) continue;
+        if (transactionFilter === "MaterialPurchaseEntry" && !billDocKey.startsWith("MaterialPurchaseEntry:")) continue;
+        if (
+          transactionFilter !== "all" &&
+          transactionFilter !== "MaterialPurchaseOrder" &&
+          transactionFilter !== "MaterialPurchaseEntry" &&
+          (b as any)?.type !== transactionFilter
+        ) continue;
 
         const dt = toTime(String((b as any)?.date || ""));
         if (dt === -Infinity) continue;
@@ -1862,6 +2033,88 @@ const AccountStatement: React.FC = () => {
 
     return rows;
   }, [rowsFinal, transactionFilter, pendingOnly, isBillRow, fromDate, fifoResult.bills, selectedBroker]);
+
+  // ---------- Transaction-type-specific Balance Summary ----------
+  const selectedTransactionTypeLabel = useMemo(() => {
+    const labels: Record<string, string> = {
+      all: "All Transactions",
+      Dispatch: "Dispatch",
+      OtherDispatch: "Other Dispatch",
+      DispatchReturn: "Dispatch Return",
+      PurchaseOrder: "Purchase Order",
+      PurchaseEntry: "Purchase Entry",
+      MaterialPurchaseOrder: "Material Purchase Order",
+      MaterialPurchaseEntry: "Material Purchase Entry",
+      PurchaseReturn: "Purchase Return",
+      JobInward: "Job Inward Challan",
+      KnittingInward: "Knitting Inward Challan",
+      DyeingInward: "Dyeing Inward Challan",
+      FinishingInward: "Finishing Inward Challan",
+      Payment: "Payment",
+      Receipt: "Receipt",
+      Opening: "Opening",
+    };
+    return labels[transactionFilter] || "Selected Transaction";
+  }, [transactionFilter]);
+
+  // Keep the existing all-transaction display balances unchanged. When a specific
+  // transaction type is selected, calculate its opening from that type's full
+  // ledger history before From Date, then add only that type's period transactions.
+  const transactionTypeSummaryRows = useMemo(() => {
+    if (transactionFilter === "all") return rowsFinal;
+
+    if (
+      transactionFilter === "KnittingInward" ||
+      transactionFilter === "DyeingInward" ||
+      transactionFilter === "FinishingInward" ||
+      transactionFilter === "MaterialPurchaseOrder" ||
+      transactionFilter === "MaterialPurchaseEntry"
+    ) {
+      return rowsFinal.filter((r) => r.ledgerType === transactionFilter);
+    }
+
+    return rowsFinal.filter((r) => r.type === transactionFilter);
+  }, [rowsFinal, transactionFilter]);
+
+  const openingBalanceFiltered = useMemo(() => {
+    if (transactionFilter === "all") return openingBalanceAll;
+
+    const fromT = toTime(fromDate);
+    return fifoEventsAll.reduce((total, event) => {
+      const eventDate = toTime(String(event.date || ""));
+      if (eventDate === -Infinity || eventDate >= fromT) return total;
+      if (event.type === "Opening") return total;
+
+      let matchesType = false;
+      if (transactionFilter === "KnittingInward") {
+        matchesType = String(event.docKey || "").startsWith("KnittingInward:");
+      } else if (transactionFilter === "DyeingInward") {
+        matchesType = String(event.docKey || "").startsWith("DyeingInward:");
+      } else if (transactionFilter === "FinishingInward") {
+        matchesType = String(event.docKey || "").startsWith("FinishingInward:");
+      } else if (transactionFilter === "MaterialPurchaseOrder") {
+        matchesType = String(event.docKey || "").startsWith("MaterialPurchaseOrder:");
+      } else if (transactionFilter === "MaterialPurchaseEntry") {
+        matchesType = String(event.docKey || "").startsWith("MaterialPurchaseEntry:");
+      } else {
+        matchesType = event.type === transactionFilter;
+      }
+
+      return matchesType ? total + toNum(event.debit) - toNum(event.credit) : total;
+    }, 0);
+  }, [transactionFilter, openingBalanceAll, fifoEventsAll, fromDate]);
+
+  const closingBalanceFiltered = useMemo(() => {
+    if (transactionFilter === "all") return closingBalanceAll;
+
+    return transactionTypeSummaryRows.reduce(
+      (total, row) => {
+        if (row.type === "Opening") return total;
+        return total + toNum(row.debit) - toNum(row.credit) - toNum(row.discount);
+      },
+      openingBalanceFiltered,
+    );
+  }, [transactionFilter, transactionTypeSummaryRows, openingBalanceFiltered, closingBalanceAll]);
 
   // ---------- Totals (display) ----------
   const totalDebitAll = useMemo(() => transactions.reduce((s, t) => s + toNum(t.debit), 0), [transactions]);
@@ -2423,6 +2676,8 @@ const AccountStatement: React.FC = () => {
                       <option value="DispatchReturn">Dispatch Return</option>
                       <option value="PurchaseOrder">Purchase Order</option>
                       <option value="PurchaseEntry">Purchase Entry</option>
+                      <option value="MaterialPurchaseOrder">Material Purchase Order</option>
+                      <option value="MaterialPurchaseEntry">Material Purchase Entry</option>
                       <option value="PurchaseReturn">Purchase Return</option>
                       <option value="JobInward">Job Inward Challan</option>
                       <option value="KnittingInward">Knitting Inward Challan</option>
@@ -2622,12 +2877,12 @@ const AccountStatement: React.FC = () => {
                                   </div>
 
                                   <div className="col-span-5">
-                                    <div className="text-sm font-semibold">Balance Summary (Display)</div>
+                                    <div className="text-sm font-semibold">{selectedTransactionTypeLabel} Balance Summary</div>
                                     <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
                                       <div className="text-gray-700">Opening Balance:</div>
-                                      <div className="text-right text-gray-900">{fmtNumber(openingBalanceAll)}</div>
+                                      <div className="text-right text-gray-900">{fmtNumber(openingBalanceFiltered)}</div>
                                       <div className="text-gray-700">Closing Balance:</div>
-                                      <div className="text-right text-gray-900">{fmtNumber(closingBalanceAll)}</div>
+                                      <div className="text-right text-gray-900">{fmtNumber(closingBalanceFiltered)}</div>
                                       <div className="text-gray-700">Pending Side:</div>
                                       <div className="text-right text-gray-900">{pendingSide}</div>
                                       <div className="text-gray-700">Pending (FIFO):</div>

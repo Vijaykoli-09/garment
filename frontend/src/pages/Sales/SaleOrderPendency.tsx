@@ -585,6 +585,15 @@ const SaleOrderPendencyArtSizeWise: React.FC = () => {
     try {
       setLoading(true);
 
+      // Refresh the lightweight Sale Order index before showing the report.
+      // This keeps the Art filter synchronized after Sale Orders are edited.
+      try {
+        const { data: latestArtIndex } = await api.get<any[]>("/sale-orders/art-index");
+        setSaleOrders(Array.isArray(latestArtIndex) ? latestArtIndex : []);
+      } catch (indexError) {
+        console.error("Failed to refresh Sale Order art index:", indexError);
+      }
+
       const destNames = destinations
         .filter((d) => selDestIds.includes(d.id))
         .map((d) => d.name)

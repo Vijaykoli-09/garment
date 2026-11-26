@@ -2,9 +2,9 @@ package com.garment.repository;
 
 import com.garment.model.DyeingOutward;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -49,13 +49,18 @@ public interface DyeingOutwardRepository extends JpaRepository<DyeingOutward, Lo
             """, nativeQuery = true)
     List<String> findIssuedSourceKeys(@Param("excludeId") Long excludeId);
 
+    // Return prior issue identities with both lot number and fabric name.
+    // A lot number by itself is not unique in this workflow.
     @Query(value = """
-            select distinct upper(r.lot_no)
+            select distinct
+                   trim(r.lot_no) as "lotNo",
+                   trim(coalesce(r.fabric_name, '')) as "fabricName"
             from dyeing_outward_row r
-            where upper(r.lot_no) in (:lotNos)
+            where upper(trim(r.lot_no)) in (:lotNos)
               and r.lot_no is not null
             """, nativeQuery = true)
-    List<String> findPreviouslyIssuedLots(@Param("lotNos") List<String> lotNos);
+    List<IssuedLotFabricProjection> findPreviouslyIssuedLotFabrics(
+            @Param("lotNos") List<String> lotNos);
 
     @Query(value = "select challan_no from dyeing_outward order by id desc limit 1", nativeQuery = true)
     Optional<String> findLatestChallanNo();
@@ -65,5 +70,10 @@ public interface DyeingOutwardRepository extends JpaRepository<DyeingOutward, Lo
         String getChallanNo();
         String getDated();
         String getPartyName();
+    }
+
+    interface IssuedLotFabricProjection {
+        String getLotNo();
+        String getFabricName();
     }
 }

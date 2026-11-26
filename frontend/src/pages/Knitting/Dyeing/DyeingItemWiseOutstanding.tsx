@@ -54,9 +54,90 @@ const DyeingItemWiseOutstanding: React.FC = () => {
 
   const [balanceData, setBalanceData] =
     useState<LotBalance[]>([])
+  const [settledRows, setSettledRows] = useState<any[]>([])
+  const [showSettledModal, setShowSettledModal] = useState(false)
 
   const [loading, setLoading] =
     useState(false)
+
+  const loadSettlements = useCallback(async () => {
+    try {
+      const response = await api.get("/dyeing-outstanding-settlements")
+      setSettledRows(Array.isArray(response.data) ? response.data : [])
+    } catch (error) {
+      console.error("Failed to load dyeing outstanding settlements:", error)
+      Swal.fire("Error", "Failed to load settled outstanding entries", "error")
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadSettlements()
+  }, [loadSettlements])
+
+  const normalizeSettlementPart = (value: unknown) =>
+    String(value ?? "").trim().replace(/\s+/g, " ").toLocaleUpperCase()
+
+  const getSettlementKey = (row: LotBalance) =>
+    `${normalizeSettlementPart(row.partyName)}|||${normalizeSettlementPart(row.lotNo)}|||${normalizeSettlementPart(row.itemName)}`
+
+  const deleteSettlement = async (settlement: any) => {
+    const confirmation = await Swal.fire({
+      title: "Delete settlement?",
+      text: `${settlement.lotNo || ""} — ${Number(settlement.settledWeight || 0).toFixed(3)} kg will become pending again.`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonText: "Yes, Delete",
+      cancelButtonText: "Cancel",
+      confirmButtonColor: "#dc2626"
+    })
+    if (!confirmation.isConfirmed) return
+
+    if (!settlement.id) {
+      await Swal.fire("Error", "Settlement ID is missing. Refresh the settled list and try again.", "error")
+      return
+    }
+
+    try {
+      await api.delete(`/dyeing-outstanding-settlements/${settlement.id}`)
+      setSettledRows((previous) => previous.filter((item) => item.id !== settlement.id))
+      await Swal.fire("Deleted", "Settlement deleted. Its weight is pending again.", "success")
+    } catch (error: any) {
+      console.error("Failed to delete settlement:", error)
+      await Swal.fire("Error", error.response?.data?.message || "Failed to delete settlement", "error")
+    }
+  }
+
+  const settleOutstandingRow = async (row: LotBalance) => {
+    if (reportType !== "lot") return
+    const pendingWeight = Math.max(0, Number(row.outstandingWeight) || 0)
+    if (pendingWeight <= 0) return
+
+    const confirmation = await Swal.fire({
+      title: "Settle this outstanding?",
+      text: `${row.lotNo} — ${pendingWeight.toFixed(3)} kg will be marked as settled.`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Yes, Settle",
+      cancelButtonText: "Cancel"
+    })
+    if (!confirmation.isConfirmed) return
+
+    try {
+      await api.post("/dyeing-outstanding-settlements", {
+        partyName: row.partyName,
+        lotNo: row.lotNo,
+        itemName: row.itemName,
+        outwardWeight: row.outwardWeight,
+        receivedWeight: Number(row.inwardWeight) || 0,
+        settledWeight: pendingWeight
+      })
+      await loadSettlements()
+      await Swal.fire("Settled", "Outstanding weight and received weight saved from Dyeing Inward.", "success")
+    } catch (error: any) {
+      console.error("Failed to save settlement:", error)
+      await Swal.fire("Error", error.response?.data?.message || "Failed to save settlement", "error")
+    }
+  }
 
   // Return the original Fabrication Creation name when a downstream module
   // stores only the shortened suffix. Resolve only unambiguous suffix matches.
@@ -683,10 +764,18 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                   row.rolls
                 ) || 0
 
+              // Older inward entries can contain an empty receivedWeight string.
+              // Nullish coalescing does not handle "", so explicitly fall back to weight.
+              const receivedWeightText = String(row.receivedWeight ?? "").trim()
+              const receivedWeightValue =
+                receivedWeightText !== ""
+                  ? Number.parseFloat(receivedWeightText)
+                  : Number.parseFloat(String(row.weight ?? "").trim())
+
               current.inwardWeight +=
-                Number.parseFloat(
-                  row.weight
-                ) || 0
+                Number.isFinite(receivedWeightValue)
+                  ? receivedWeightValue
+                  : 0
             }
           )
         }
@@ -874,7 +963,21 @@ const DyeingItemWiseOutstanding: React.FC = () => {
   // ============================================================
   const displayData =
     (reportType === "item" ? itemWiseData : balanceData)
-      .filter((row) => Math.abs(Number(row.outstandingRolls) || 0) > 0.000001)
+      .map((row) => {
+        const settledWeight = settledRows
+          .filter((settled) =>
+            reportType === "item"
+              ? normalizeSettlementPart(settled.partyName) === normalizeSettlementPart(row.partyName) &&
+                normalizeSettlementPart(settled.itemName) === normalizeSettlementPart(row.itemName)
+              : `${normalizeSettlementPart(settled.partyName)}|||${normalizeSettlementPart(settled.lotNo)}|||${normalizeSettlementPart(settled.itemName)}` === getSettlementKey(row)
+          )
+          .reduce((sum, settled) => sum + (Number(settled.settledWeight) || 0), 0)
+        return {
+          ...row,
+          outstandingWeight: Math.max(0, Number(row.outstandingWeight) - settledWeight)
+        }
+      })
+      .filter((row) => Number(row.outstandingWeight) > 0.000001)
 
   // ============================================================
   // SEARCH FILTERS
@@ -930,30 +1033,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
   // ============================================================
   // TOTALS
   // ============================================================
-  const totalOutwardRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.outwardRolls,
-      0
-    )
-
-  const totalInwardRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.inwardRolls,
-      0
-    )
-
-  const totalOutstandingRolls =
-    displayData.reduce(
-      (sum, row) =>
-        sum +
-        row.outstandingRolls,
-      0
-    )
-
   const totalOutwardWeight =
     displayData.reduce(
       (sum, row) =>
@@ -1002,18 +1081,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
 
               <td>${row.itemName}</td>
               <td>${row.partyName}</td>
-
-              <td class="right">
-                ${row.outwardRolls}
-              </td>
-
-              <td class="right">
-                ${row.inwardRolls}
-              </td>
-
-              <td class="right bold">
-                ${row.outstandingRolls}
-              </td>
 
               <td class="right">
                 ${row.outwardWeight.toFixed(
@@ -1139,7 +1206,7 @@ const DyeingItemWiseOutstanding: React.FC = () => {
           <h1>${reportTitle}</h1>
 
           <div class="subtitle">
-            Outstanding = Outward - Inward
+            Pending Weight = Outward Weight - Received Weight
           </div>
 
           <div class="filters">
@@ -1203,10 +1270,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                 <th>ITEM NAME</th>
                 <th>PARTY NAME</th>
 
-                <th>OUTWARD ROLLS</th>
-                <th>INWARD ROLLS</th>
-                <th>OUTSTANDING ROLLS</th>
-
                 <th>OUTWARD WEIGHT</th>
                 <th>INWARD WEIGHT</th>
                 <th>OUTSTANDING WEIGHT</th>
@@ -1229,18 +1292,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                   style="text-align:right"
                 >
                   TOTAL:
-                </td>
-
-                <td class="right">
-                  ${totalOutwardRolls}
-                </td>
-
-                <td class="right">
-                  ${totalInwardRolls}
-                </td>
-
-                <td class="right">
-                  ${totalOutstandingRolls}
                 </td>
 
                 <td class="right">
@@ -1757,6 +1808,14 @@ const DyeingItemWiseOutstanding: React.FC = () => {
             </button>
 
             <button
+              type="button"
+              onClick={() => setShowSettledModal(true)}
+              className="px-6 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700 font-semibold"
+            >
+              View Settled ({settledRows.length})
+            </button>
+
+            <button
               onClick={handleExit}
               className="px-10 py-2 bg-white border-2 border-gray-400 rounded hover:bg-gray-100 font-semibold"
             >
@@ -1794,6 +1853,7 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                     : "Item Wise Outstanding Report"}
                 </h3>
 
+                <div className="flex gap-2">
                 <button
                   onClick={
                     handlePrint
@@ -1806,6 +1866,7 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                 >
                   🖨 Print
                 </button>
+                </div>
 
               </div>
 
@@ -1914,18 +1975,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                         </th>
 
                         <th className="border border-blue-600 p-2 text-right">
-                          OUTWARD ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
-                          INWARD ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
-                          OUTSTANDING ROLLS
-                        </th>
-
-                        <th className="border border-blue-600 p-2 text-right">
                           OUTWARD WEIGHT
                         </th>
 
@@ -1934,8 +1983,11 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                         </th>
 
                         <th className="border border-blue-600 p-2 text-right">
-                          OUTSTANDING WEIGHT
+                          PENDING WEIGHT
                         </th>
+                        {reportType === "lot" && (
+                          <th className="border border-blue-600 p-2">SETTLEMENT</th>
+                        )}
 
                       </tr>
 
@@ -1980,31 +2032,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                             </td>
 
                             <td className="border border-gray-300 p-2 text-right">
-                              {
-                                row.outwardRolls
-                              }
-                            </td>
-
-                            <td className="border border-gray-300 p-2 text-right">
-                              {
-                                row.inwardRolls
-                              }
-                            </td>
-
-                            <td
-                              className={`border border-gray-300 p-2 text-right font-bold ${
-                                row.outstandingRolls <
-                                0
-                                  ? "text-red-600"
-                                  : "text-green-700"
-                              }`}
-                            >
-                              {
-                                row.outstandingRolls
-                              }
-                            </td>
-
-                            <td className="border border-gray-300 p-2 text-right">
                               {row.outwardWeight.toFixed(
                                 3
                               )}
@@ -2028,6 +2055,17 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                                 3
                               )}
                             </td>
+                            {reportType === "lot" && (
+                              <td className="border border-gray-300 p-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => void settleOutstandingRow(row)}
+                                  className="px-3 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                                >
+                                  Settle
+                                </button>
+                              </td>
+                            )}
 
                           </tr>
                         )
@@ -2049,24 +2087,6 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                           className="border border-gray-300 p-2 text-right"
                         >
                           TOTAL:
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalOutwardRolls
-                          }
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalInwardRolls
-                          }
-                        </td>
-
-                        <td className="border border-gray-300 p-2 text-right">
-                          {
-                            totalOutstandingRolls
-                          }
                         </td>
 
                         <td className="border border-gray-300 p-2 text-right">
@@ -2101,6 +2121,14 @@ const DyeingItemWiseOutstanding: React.FC = () => {
               ================================================= */}
               <div className="flex justify-center gap-4 mt-6">
 
+                <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSettledModal(true)}
+                  className="px-4 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700 font-semibold"
+                >
+                  View Settled ({settledRows.length})
+                </button>
                 <button
                   onClick={
                     handlePrint
@@ -2126,11 +2154,64 @@ const DyeingItemWiseOutstanding: React.FC = () => {
                 </button>
 
               </div>
+              </div>
 
             </div>
           </div>
         )}
 
+      {showSettledModal && (
+        <div className="fixed inset-0 z-[70] bg-black bg-opacity-50 flex items-center justify-center p-3">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-5xl max-h-[85vh] overflow-auto p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-xl font-bold">Settled Outstanding View</h3>
+              <button type="button" onClick={() => setShowSettledModal(false)} className="px-4 py-2 bg-gray-200 rounded">Close</button>
+            </div>
+            {settledRows.length === 0 ? (
+              <p className="text-center text-gray-500 py-8">No settled entries found.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-sm">
+                  <thead className="bg-gray-200">
+                    <tr>
+                      <th className="border p-2">Settlement Date</th>
+                      <th className="border p-2">Party</th>
+                      <th className="border p-2">Lot No</th>
+                      <th className="border p-2">Item</th>
+                      <th className="border p-2">Outward Weight</th>
+                      <th className="border p-2">Received Weight</th>
+                      <th className="border p-2">Settled Weight</th>
+                      <th className="border p-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {settledRows.map((item, index) => (
+                      <tr key={item.id}>
+                        <td className="border p-2">{item.settledAt ? new Date(item.settledAt).toLocaleString() : "-"}</td>
+                        <td className="border p-2">{item.partyName}</td>
+                        <td className="border p-2">{item.lotNo}</td>
+                        <td className="border p-2">{item.itemName}</td>
+                        <td className="border p-2 text-right">{Number(item.outwardWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-right">{Number(item.inwardWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-right font-semibold">{Number(item.settledWeight || 0).toFixed(3)}</td>
+                        <td className="border p-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => void deleteSettlement(item)}
+                            className="px-3 py-1 bg-red-600 text-white rounded hover:bg-red-700"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       </div>
     </Dashboard>
   )

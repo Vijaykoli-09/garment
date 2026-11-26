@@ -27,13 +27,14 @@ public interface PackingChallanRepository extends JpaRepository<PackingChallan, 
                or lower(function('to_char', challan.date, 'DD/MM/YY')) like :q
                or exists (
                     select packingRow.id from PackingChallanRow packingRow
+                    left join packingRow.shade packingShade
                     where packingRow.challan = challan
                       and (
                           lower(coalesce(packingRow.cuttingLotNo, '')) like :q
                           or lower(coalesce(packingRow.artNo, '')) like :q
                           or lower(coalesce(packingRow.artGroupName, '')) like :q
                           or lower(coalesce(packingRow.workOnArt, '')) like :q
-                          or lower(coalesce(packingRow.shade.shadeName, '')) like :q
+                          or lower(coalesce(packingShade.shadeName, '')) like :q
                           or str(packingRow.boxCount) like :q
                           or str(packingRow.pcs) like :q
                           or str(packingRow.rate) like :q
@@ -62,13 +63,14 @@ public interface PackingChallanRepository extends JpaRepository<PackingChallan, 
                or lower(function('to_char', challan.date, 'DD/MM/YY')) like :q
                or exists (
                     select packingRow.id from PackingChallanRow packingRow
+                    left join packingRow.shade packingShade
                     where packingRow.challan = challan
                       and (
                           lower(coalesce(packingRow.cuttingLotNo, '')) like :q
                           or lower(coalesce(packingRow.artNo, '')) like :q
                           or lower(coalesce(packingRow.artGroupName, '')) like :q
                           or lower(coalesce(packingRow.workOnArt, '')) like :q
-                          or lower(coalesce(packingRow.shade.shadeName, '')) like :q
+                          or lower(coalesce(packingShade.shadeName, '')) like :q
                           or str(packingRow.boxCount) like :q
                           or str(packingRow.pcs) like :q
                           or str(packingRow.rate) like :q
