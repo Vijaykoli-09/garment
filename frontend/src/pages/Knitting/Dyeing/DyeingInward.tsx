@@ -867,14 +867,23 @@ const DyeingInward: React.FC = () => {
     });
   };
 
+  const normalizedListSearch = searchText.trim().toLowerCase();
   const filteredList = Array.isArray(dyeingInwardList)
-    ? dyeingInwardList.filter((x) => {
-        const s = searchText.toLowerCase();
-        return (
-          !searchText ||
-          (x.challanNo || "").toLowerCase().includes(s) ||
-          (x.partyName || "").toLowerCase().includes(s)
+    ? dyeingInwardList.filter((record) => {
+        if (!normalizedListSearch) return true;
+
+        const challanMatches = String(record.challanNo || "")
+          .toLowerCase()
+          .includes(normalizedListSearch);
+        const partyMatches = String(record.partyName || "")
+          .toLowerCase()
+          .includes(normalizedListSearch);
+        const lotMatches = (Array.isArray(record.rows) ? record.rows : []).some(
+          (row: any) =>
+            String(row.fabricLotNo || "").toLowerCase().includes(normalizedListSearch)
         );
+
+        return challanMatches || partyMatches || lotMatches;
       })
     : [];
 
@@ -1206,7 +1215,7 @@ const DyeingInward: React.FC = () => {
             />
 
             <div className="overflow-auto max-h-96">
-              <table className="w-full text-sm border">
+              <table className="min-w-[1200px] w-full text-sm border">
                 <thead className="bg-gray-200">
                   <tr>
                     <th className="border p-2">Serial No</th>
@@ -1380,13 +1389,13 @@ const DyeingInward: React.FC = () => {
       {/* List View Modal */}
       {showList && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg shadow-lg w-full max-w-5xl p-5 flex flex-col max-h-[90vh]">
+          <div className="bg-white rounded-lg shadow-lg w-[95vw] max-w-[95vw] p-5 flex flex-col max-h-[90vh]">
             <h3 className="text-xl font-bold text-center mb-4">
               Dyeing Inward List
             </h3>
 
             <input ref={listSearchInputRef}
-              placeholder="Search by Challan or Party"
+              placeholder="Search by Challan No, Party Name or Lot Number"
               className="border p-2 rounded w-full mb-3"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
@@ -1400,7 +1409,9 @@ const DyeingInward: React.FC = () => {
                     <th className="border p-2">Date</th>
                     <th className="border p-2">Party</th>
                     <th className="border p-2">Challan No</th>
-                    <th className="border p-2">Rolls</th>
+                    <th className="border p-2">Lot Number</th>
+                    <th className="border p-2">Fabric Name</th>
+                    <th className="border p-2">Roll</th>
                     <th className="border p-2">Weight</th>
                     <th className="border p-2">Received Weight</th>
                     <th className="border p-2">Amount</th>
@@ -1412,7 +1423,7 @@ const DyeingInward: React.FC = () => {
                   {filteredList.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={12}
+                        colSpan={11}
                         className="border p-4 text-center text-gray-500"
                       >
                         No records found
@@ -1420,50 +1431,84 @@ const DyeingInward: React.FC = () => {
                     </tr>
                   ) : (
                     filteredList.map((d, i) => {
-                      const totalRolls2 = (d.rows || []).reduce(
-                        (sum: number, r: any) =>
-                          sum + (Number.parseFloat(r.rolls) || 0),
+                      const recordRows = Array.isArray(d.rows) ? d.rows : [];
+                      const challanOrPartyMatches =
+                        !normalizedListSearch ||
+                        String(d.challanNo || "").toLowerCase().includes(normalizedListSearch) ||
+                        String(d.partyName || "").toLowerCase().includes(normalizedListSearch);
+                      const visibleRows = challanOrPartyMatches
+                        ? recordRows
+                        : recordRows.filter((row: any) =>
+                            String(row.fabricLotNo || "")
+                              .toLowerCase()
+                              .includes(normalizedListSearch)
+                          );
+
+                      const totalAmount2 = visibleRows.reduce(
+                        (sum: number, row: any) =>
+                          sum + (Number.parseFloat(row.amount) || 0),
                         0
                       );
-                      const totalWeight2 = (d.rows || []).reduce(
-                        (sum: number, r: any) =>
-                          sum + (Number.parseFloat(r.weight) || 0),
-                        0
-                      );
-                      const totalReceivedWeight2 = (d.rows || []).reduce(
-                        (sum: number, r: any) =>
-                          sum + (Number.parseFloat(r.receivedWeight) || 0),
-                        0
-                      );
-                      const totalAmount2 = (d.rows || []).reduce(
-                        (sum: number, r: any) =>
-                          sum + (Number.parseFloat(r.amount) || 0),
-                        0
+
+                      const renderLotValues = (
+                        valueGetter: (row: any) => React.ReactNode,
+                        className = ""
+                      ) => (
+                        <div className="flex flex-col">
+                          {visibleRows.length > 0
+                            ? visibleRows.map((row: any, rowIndex: number) => (
+                                <div
+                                  key={`${d.id}-list-${rowIndex}`}
+                                  className={`min-h-8 py-1 leading-6 ${rowIndex > 0 ? "border-t" : ""} ${className}`}
+                                >
+                                  {valueGetter(row) ?? "-"}
+                                </div>
+                              ))
+                            : <div className="min-h-8">-</div>}
+                        </div>
                       );
 
                       return (
                         <tr key={d.id}>
-                          <td className="border p-2 text-center">{i + 1}</td>
-                          <td className="border p-2">
-                            {d.dated
-                              ? new Date(d.dated).toLocaleDateString()
-                              : "-"}
+                          <td className="border p-2 text-center align-middle">{i + 1}</td>
+                          <td className="border p-2 align-middle">
+                            {d.dated ? new Date(d.dated).toLocaleDateString() : "-"}
                           </td>
-                          <td className="border p-2">{d.partyName}</td>
-                          <td className="border p-2">{d.challanNo}</td>
-                          <td className="border p-2 text-right">
-                            {totalRolls2}
+                          <td className="border p-2 align-middle">{d.partyName || "-"}</td>
+                          <td className="border p-2 align-middle">{d.challanNo || "-"}</td>
+                          <td className="border p-2 font-semibold align-top">
+                            {renderLotValues((row) => row.fabricLotNo || "-")}
                           </td>
-                          <td className="border p-2 text-right">
-                            {totalWeight2.toFixed(3)}
+                          <td className="border p-2 align-top min-w-[240px]">
+                            {renderLotValues((row) => row.fabric || "-", "whitespace-nowrap overflow-hidden text-ellipsis")}
                           </td>
-                          <td className="border p-2 text-right">
-                            {totalReceivedWeight2.toFixed(3)}
+                          <td className="border p-2 text-right align-top">
+                            {renderLotValues((row) => row.rolls || "-")}
                           </td>
-                          <td className="border p-2 text-right">
+                          <td className="border p-2 text-right align-top">
+                            {renderLotValues((row) => {
+                              const value = row.weight;
+                              return value == null || value === ""
+                                ? "-"
+                                : Number.isFinite(Number(value))
+                                  ? Number(value).toFixed(3)
+                                  : value;
+                            })}
+                          </td>
+                          <td className="border p-2 text-right align-top">
+                            {renderLotValues((row) => {
+                              const value = row.receivedWeight;
+                              return value == null || value === ""
+                                ? "-"
+                                : Number.isFinite(Number(value))
+                                  ? Number(value).toFixed(3)
+                                  : value;
+                            })}
+                          </td>
+                          <td className="border p-2 text-right align-middle">
                             ₹{totalAmount2.toFixed(2)}
                           </td>
-                          <td className="border p-2 text-center">
+                          <td className="border p-2 text-center align-middle whitespace-nowrap">
                             <button
                               onClick={() => handleEdit(d.id)}
                               className="px-2 py-1 bg-blue-500 text-white rounded mr-1 hover:bg-blue-600"

@@ -29,6 +29,12 @@ public interface DyeingOutwardRepository extends JpaRepository<DyeingOutward, Lo
             from dyeing_outward d
             where lower(coalesce(d.challan_no, '')) like :q
                or lower(coalesce(d.party_name, '')) like :q
+               or exists (
+                   select 1
+                   from dyeing_outward_row r
+                   where r.dyeing_outward_id = d.id
+                     and lower(coalesce(r.lot_no, '')) like :q
+               )
             order by d.dated desc nulls last, d.id desc
             """,
             countQuery = """
@@ -36,6 +42,12 @@ public interface DyeingOutwardRepository extends JpaRepository<DyeingOutward, Lo
             from dyeing_outward d
             where lower(coalesce(d.challan_no, '')) like :q
                or lower(coalesce(d.party_name, '')) like :q
+               or exists (
+                   select 1
+                   from dyeing_outward_row r
+                   where r.dyeing_outward_id = d.id
+                     and lower(coalesce(r.lot_no, '')) like :q
+               )
             """,
             nativeQuery = true)
     Page<DyeingOutwardListProjection> searchPaged(@Param("q") String query, Pageable pageable);

@@ -75,6 +75,14 @@ type DyeingOutwardListItem = {
   partyName: string | null;
 };
 
+type DyeingOutwardLotDetail = {
+  lotNo?: string | null;
+  fabricName?: string | null;
+  roll?: string | number | null;
+  weight?: string | number | null;
+  receivedWeight?: string | number | null;
+};
+
 const DyeingOutward: React.FC = () => {
   const [rows, setRows] = useState<DyeingRow[]>([]);
 
@@ -109,6 +117,8 @@ const DyeingOutward: React.FC = () => {
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState("");
   const [listRefresh, setListRefresh] = useState(0);
+  const [listLotDetails, setListLotDetails] = useState<Record<number, DyeingOutwardLotDetail[]>>({});
+  const [listDetailsLoading, setListDetailsLoading] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const savingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -154,13 +164,41 @@ const DyeingOutward: React.FC = () => {
           setListPage(response.data.totalPages - 1);
           return;
         }
-        setDyeingList(response.data.content);
+        const pageItems = Array.isArray(response.data.content) ? response.data.content : [];
+        setDyeingList(pageItems);
         setListTotalPages(response.data.totalPages);
+
+        // Load lot rows for the visible challan page so each lot is shown
+        // directly in the main list table (not in an expandable nested table).
+        setListDetailsLoading(true);
+        const detailEntries = await Promise.all(
+          pageItems.map(async (item) => {
+            try {
+              const detailResponse = await api.get(`/dyeing-outward/${item.id}`);
+              const detailRows = Array.isArray(detailResponse.data?.rows)
+                ? detailResponse.data.rows
+                : [];
+              return [item.id, detailRows] as const;
+            } catch (detailError) {
+              console.error(`Could not load lot details for challan ${item.id}:`, detailError);
+              return [item.id, []] as const;
+            }
+          })
+        );
+        if (!active) return;
+        setListLotDetails((previous) => ({
+          ...previous,
+          ...Object.fromEntries(detailEntries),
+        }));
+        setListDetailsLoading(false);
       } catch (error) {
         console.error("Could not load Dyeing Outward list:", error);
         if (active) setListError("Could not load Dyeing Outward list. Please try again.");
       } finally {
-        if (active) setListLoading(false);
+        if (active) {
+          setListLoading(false);
+          setListDetailsLoading(false);
+        }
       }
     }, 300);
     return () => {
@@ -1250,7 +1288,7 @@ const DyeingOutward: React.FC = () => {
             <h3 className="text-xl font-bold text-center mb-4">Dyeing Outward List</h3>
 
             <input ref={listSearchInputRef}
-              placeholder="Search by Challan or Party"
+              placeholder="Search by Challan No, Party Name or Lot Number"
               className="border p-2 rounded w-full mb-3"
               value={searchText}
               onChange={(e) => {
@@ -1267,48 +1305,160 @@ const DyeingOutward: React.FC = () => {
                     <th className="border p-2">Challan No</th>
                     <th className="border p-2">Date</th>
                     <th className="border p-2">Party Name</th>
+                    <th className="border p-2">Lot Number</th>
+                    <th className="border p-2">Fabric Name</th>
+                    <th className="border p-2">Roll</th>
+                    <th className="border p-2">Weight</th>
+                    <th className="border p-2">Received Weight</th>
                     <th className="border p-2">Actions</th>
                   </tr>
                 </thead>
-
                 <tbody>
-                  {dyeingList.map((dyeing, index) => (
-                    <tr key={dyeing.id}>
-                      <td className="border p-2 text-center">{listPage * 20 + index + 1}</td>
-                      <td className="border p-2">{dyeing.challanNo || "-"}</td>
-                      <td className="border p-2">{dyeing.dated || "-"}</td>
-                      <td className="border p-2">{dyeing.partyName || "-"}</td>
-                      <td className="border p-2 text-center">
-                        <button
-                          onClick={() => handleEdit(dyeing.id)}
-                          className="px-3 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 mr-2"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => handleDelete(dyeing.id)}
-                          className="px-3 py-1 bg-red-500 text-white rounded hover:bg-red-600"
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {listLoading ? (
+                  {dyeingList
+                    .map((dyeing, index) => {
+                      const allLots = listLotDetails[dyeing.id] || [];
+                      const query = searchText.trim().toLowerCase();
+                      const challanOrPartyMatches =
+                        String(dyeing.challanNo || "").toLowerCase().includes(query) ||
+                        String(dyeing.partyName || "").toLowerCase().includes(query);
+
+                      // If the search matches challan/party, show every lot in that
+                      // challan. If it matches a lot number, show only matching lots
+                      // while keeping the challan as a single row.
+                      const visibleLots = !query || challanOrPartyMatches
+                        ? allLots
+                        : allLots.filter((lot) =>
+                            String(lot.lotNo || "").toLowerCase().includes(query)
+                          );
+
+                      return {
+                        dyeing,
+                        index,
+                        visibleLots,
+                        shouldShow:
+                          !query ||
+                          challanOrPartyMatches ||
+                          visibleLots.length > 0,
+                      };
+                    })
+                    .filter((item) => item.shouldShow)
+                    .map(({ dyeing, index, visibleLots }) => (
+                      <tr key={dyeing.id}>
+                        <td className="border p-2 text-center">
+                          {listPage * 20 + index + 1}
+                        </td>
+                        <td className="border p-2 align-top">{dyeing.challanNo || "-"}</td>
+                        <td className="border p-2 align-top">{dyeing.dated || "-"}</td>
+                        <td className="border p-2 align-top">{dyeing.partyName || "-"}</td>
+                        <td className="border p-2 font-medium align-top">
+                          <div className="flex flex-col">
+                            {visibleLots.length > 0
+                              ? visibleLots.map((lot, lotIndex) => (
+                                  <div
+                                    key={`${dyeing.id}-lot-${lotIndex}`}
+                                    className={`h-7 leading-7 whitespace-nowrap ${lotIndex > 0 ? "border-t" : ""}`}
+                                  >
+                                    {lot.lotNo || "-"}
+                                  </div>
+                                ))
+                              : "-"}
+                          </div>
+                        </td>
+                        <td className="border p-2 align-top">
+                          <div className="flex flex-col">
+                            {visibleLots.length > 0
+                              ? visibleLots.map((lot, lotIndex) => (
+                                  <div
+                                    key={`${dyeing.id}-fabric-${lotIndex}`}
+                                    className={`h-7 leading-7 whitespace-nowrap ${lotIndex > 0 ? "border-t" : ""}`}
+                                  >
+                                    {lot.fabricName || "-"}
+                                  </div>
+                                ))
+                              : "-"}
+                          </div>
+                        </td>
+                        <td className="border p-2 text-right align-top">
+                          <div className="flex flex-col">
+                            {visibleLots.length > 0
+                              ? visibleLots.map((lot, lotIndex) => (
+                                  <div
+                                    key={`${dyeing.id}-roll-${lotIndex}`}
+                                    className={`h-7 leading-7 whitespace-nowrap ${lotIndex > 0 ? "border-t" : ""}`}
+                                  >
+                                    {lot.roll ?? "-"}
+                                  </div>
+                                ))
+                              : "-"}
+                          </div>
+                        </td>
+                        <td className="border p-2 text-right align-top">
+                          <div className="flex flex-col">
+                            {visibleLots.length > 0
+                              ? visibleLots.map((lot, lotIndex) => (
+                                  <div
+                                    key={`${dyeing.id}-weight-${lotIndex}`}
+                                    className={`h-7 leading-7 whitespace-nowrap ${lotIndex > 0 ? "border-t" : ""}`}
+                                  >
+                                    {lot.weight == null || lot.weight === ""
+                                      ? "-"
+                                      : Number.isFinite(Number(lot.weight))
+                                        ? Number(lot.weight).toFixed(3)
+                                        : lot.weight}
+                                  </div>
+                                ))
+                              : "-"}
+                          </div>
+                        </td>
+                        <td className="border p-2 text-right align-top">
+                          <div className="flex flex-col">
+                            {visibleLots.length > 0
+                              ? visibleLots.map((lot, lotIndex) => (
+                                  <div
+                                    key={`${dyeing.id}-received-weight-${lotIndex}`}
+                                    className={`h-7 leading-7 whitespace-nowrap ${lotIndex > 0 ? "border-t" : ""}`}
+                                  >
+                                    {lot.receivedWeight == null || lot.receivedWeight === ""
+                                      ? "-"
+                                      : Number.isFinite(Number(lot.receivedWeight))
+                                        ? Number(lot.receivedWeight).toFixed(3)
+                                        : lot.receivedWeight}
+                                  </div>
+                                ))
+                              : "-"}
+                          </div>
+                        </td>
+                        <td className="border p-2 text-center whitespace-nowrap">
+                          <button
+                            onClick={() => handleEdit(dyeing.id)}
+                            className="px-3 py-1 bg-blue-500 text-white rounded hover:bg-blue-600 mr-2"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => handleDelete(dyeing.id)}
+                            className="px-3 py-1 bg-red-500 text-white rounded hover:bg-red-600"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  {listLoading || listDetailsLoading ? (
                     <tr>
-                      <td colSpan={5} className="border p-4 text-center text-gray-500">
-                        Loading Dyeing Outward entries...
+                      <td colSpan={10} className="border p-4 text-center text-gray-500">
+                        Loading Dyeing Outward entries and lot details...
                       </td>
                     </tr>
                   ) : listError ? (
                     <tr>
-                      <td colSpan={5} className="border p-4 text-center text-red-600">
+                      <td colSpan={9} className="border p-4 text-center text-red-600">
                         {listError}
                       </td>
                     </tr>
                   ) : dyeingList.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="border p-4 text-center text-gray-500">
+                      <td colSpan={9} className="border p-4 text-center text-gray-500">
                         No records found
                       </td>
                     </tr>
