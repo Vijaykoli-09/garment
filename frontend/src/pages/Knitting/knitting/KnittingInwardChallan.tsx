@@ -82,6 +82,13 @@ type KnittingInwardListItem = {
   partyName: string | null;
   totalRolls: number | null;
   totalAmount: number | null;
+  // Grouped client-side by Lot Number + Fabrication from the existing detail API.
+  displayRows?: Array<{
+    lotNumber: string;
+    fabrication: string;
+    rolls: number;
+    amount: number;
+  }>;
 };
 
 const KnittingInwardChallan: React.FC = () => {
@@ -157,11 +164,18 @@ const KnittingInwardChallan: React.FC = () => {
       setListError("");
       setKnittingList([]);
       try {
+        // The paged summary API does not include row-level lot/fabrication data.
+        // Load details only for the 20 records on the visible page; no backend change.
         const response = await api.get<{
           content: KnittingInwardListItem[];
           totalPages: number;
         }>("/knitting/list/paged", {
-          params: { page: listPage, size: 20, search: searchText.trim() },
+          // Frontend-only search: keep the search term out of the backend request.
+          // Lot-number filtering is performed against the loaded page in the UI.
+          params: {
+            page: listPage,
+            size: 20,
+          },
         });
         if (!active) return;
         if (response.data.totalPages === 0 && listPage !== 0) {
@@ -173,7 +187,60 @@ const KnittingInwardChallan: React.FC = () => {
           setListPage(response.data.totalPages - 1);
           return;
         }
-        setKnittingList(response.data.content);
+        let pageItems = response.data.content || [];
+        const detailedItems = await Promise.all(
+          pageItems.map(async (item) => {
+            try {
+              const detailResponse = await api.get(`/knitting/${item.id}`);
+              const detailRows = Array.isArray(detailResponse.data?.rows)
+                ? detailResponse.data.rows
+                : [];
+              const groupedRows = new Map<string, {
+                lotNumber: string;
+                fabrication: string;
+                rolls: number;
+                amount: number;
+              }>();
+
+              detailRows.forEach((row: any) => {
+                const lotNumber = String(row.fabricLotNo || "").trim();
+                const fabrication = String(
+                  row.fabrication?.fabricName ||
+                  row.fabrication?.name ||
+                  row.itemName ||
+                  row.fabricationName ||
+                  row.item ||
+                  ""
+                ).trim();
+
+                if (!lotNumber && !fabrication) return;
+
+                // Combine accidental duplicate detail rows only when BOTH lot and
+                // fabrication match. Different fabrications remain separate.
+                const key = `${lotNumber.toUpperCase()}__${fabrication.toUpperCase()}`;
+                const existing = groupedRows.get(key);
+                const rolls = Number(row.rolls) || 0;
+                const weight = Number(row.weight) || 0;
+                const rate = Number(row.knittingRate) || 0;
+                const amount = weight * rate;
+
+                if (existing) {
+                  existing.rolls += rolls;
+                  existing.amount += amount;
+                } else {
+                  groupedRows.set(key, { lotNumber, fabrication, rolls, amount });
+                }
+              });
+
+              return { ...item, displayRows: Array.from(groupedRows.values()) };
+            } catch (detailError) {
+              console.error(`Could not load lot details for knitting entry ${item.id}:`, detailError);
+              return { ...item, displayRows: [] };
+            }
+          })
+        );
+        if (!active) return;
+        setKnittingList(detailedItems);
         setListTotalPages(response.data.totalPages);
       } catch (error) {
         console.error("Could not load Knitting Inward list:", error);
@@ -186,7 +253,7 @@ const KnittingInwardChallan: React.FC = () => {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [showList, listPage, searchText, listRefresh]);
+  }, [showList, listPage, listRefresh]);
 
 
   // --- INITIAL ROW: only once (React StrictMode safe) ---
@@ -1464,7 +1531,7 @@ const handleIssueTo = async () => {
 
             <input
               ref={searchInputRef}
-              placeholder="Search by Challan or Party"
+              placeholder="Search by Challan, Party or Lot Number"
               className="border p-2 rounded w-full mb-3"
               value={searchText}
               onChange={(e) => {
@@ -1481,57 +1548,91 @@ const handleIssueTo = async () => {
                     <th className="border p-2">Challan No</th>
                     <th className="border p-2">Date</th>
                     <th className="border p-2">Party</th>
+                    <th className="border p-2">Lot Number</th>
+                    <th className="border p-2">Fabrication</th>
                     <th className="border p-2">Rolls</th>
                     <th className="border p-2">Amount</th>
                     <th className="border p-2">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {knittingList.map((k, i) => (
-                    <tr key={k.id}>
-                      <td className="border p-2 text-center">{listPage * 20 + i + 1}</td>
-                      <td className="border p-2">{k.challanNo}</td>
-                      <td className="border p-2">
-                        {k.dated || ""}
-                      </td>
-                      <td className="border p-2">{k.partyName || ""}</td>
-                      <td className="border p-2 text-right">
-                        {k.totalRolls || 0}
-                      </td>
-                      <td className="border p-2 text-right">
-                        ₹{(k.totalAmount || 0).toFixed(2)}
-                      </td>
-                      <td className="border p-2 text-center">
-                        <button
-                          onClick={() => handleEdit(k.id)}
-                          className="px-2 py-1 bg-blue-500 text-white rounded mr-1"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => handleDelete(k.id)}
-                          className="px-2 py-1 bg-red-500 text-white rounded"
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {knittingList
+                    .filter((k) => {
+                      const query = searchText.trim().toLowerCase();
+                      if (!query) return true;
+                      return String(k.challanNo || "").toLowerCase().includes(query) ||
+                        String(k.partyName || "").toLowerCase().includes(query) ||
+                        (k.displayRows || []).some((row) =>
+                          row.lotNumber.toLowerCase().includes(query) ||
+                          row.fabrication.toLowerCase().includes(query)
+                        );
+                    })
+                    .map((k, i) => {
+                      const displayRows = k.displayRows?.length
+                        ? k.displayRows
+                        : [{ lotNumber: "-", fabrication: "-", rolls: 0, amount: 0 }];
+
+                      return displayRows.map((detailRow, detailIndex) => (
+                        <tr key={`${k.id}-${detailRow.lotNumber}-${detailRow.fabrication}-${detailIndex}`}>
+                          {detailIndex === 0 && (
+                            <>
+                              <td className="border p-2 text-center" rowSpan={displayRows.length}>
+                                {listPage * 20 + i + 1}
+                              </td>
+                              <td className="border p-2" rowSpan={displayRows.length}>{k.challanNo}</td>
+                              <td className="border p-2" rowSpan={displayRows.length}>{k.dated || ""}</td>
+                              <td className="border p-2" rowSpan={displayRows.length}>{k.partyName || ""}</td>
+                            </>
+                          )}
+                          <td className="border p-2">{detailRow.lotNumber}</td>
+                          <td className="border p-2">{detailRow.fabrication}</td>
+                          <td className="border p-2 text-right">{detailRow.rolls}</td>
+                          <td className="border p-2 text-right">₹{detailRow.amount.toFixed(2)}</td>
+                          {detailIndex === 0 && (
+                            <td className="border p-2 text-center" rowSpan={displayRows.length}>
+                              <button
+                                onClick={() => handleEdit(k.id)}
+                                className="px-2 py-1 bg-blue-500 text-white rounded mr-1"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => handleDelete(k.id)}
+                                className="px-2 py-1 bg-red-500 text-white rounded"
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ));
+                    })}
+                  {!listLoading && !listError && knittingList.filter((k) => {
+                    const query = searchText.trim().toLowerCase();
+                    return !query || String(k.challanNo || "").toLowerCase().includes(query) ||
+                      String(k.partyName || "").toLowerCase().includes(query) ||
+                      (k.displayRows || []).some((row) =>
+                        row.lotNumber.toLowerCase().includes(query) ||
+                        row.fabrication.toLowerCase().includes(query)
+                      );
+                  }).length === 0 ? (
+                    <tr><td colSpan={9} className="border p-4 text-center text-gray-500">No records found</td></tr>
+                  ) : null}
                   {listLoading ? (
                     <tr>
-                      <td colSpan={7} className="border p-4 text-center text-gray-500">
+                      <td colSpan={9} className="border p-4 text-center text-gray-500">
                         Loading Knitting Inward entries...
                       </td>
                     </tr>
                   ) : listError ? (
                     <tr>
-                      <td colSpan={7} className="border p-4 text-center text-red-600">
+                      <td colSpan={9} className="border p-4 text-center text-red-600">
                         {listError}
                       </td>
                     </tr>
                   ) : knittingList.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="border p-4 text-center text-gray-500">
+                      <td colSpan={9} className="border p-4 text-center text-gray-500">
                         No records found
                       </td>
                     </tr>
