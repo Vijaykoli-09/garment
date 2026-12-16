@@ -491,9 +491,14 @@ export const statementRawApi = {
 
 export default api;
 export interface ChallanPayment {
+  id?: number;
   challanId: number;
+  challanNo?: string;
   amount: number;
-  status: 'SUBMITTED' | 'CONFIRMED' | 'REJECTED';
+  status: 'CREATED' | 'SUBMITTED' | 'CONFIRMED' | 'REJECTED';
+  method?: string;
+  reference?: string;
+  createdAt?: string;
 }
 
 export const challanPaymentApi = {

@@ -160,6 +160,18 @@ export default function DashboardScreen({ navigation }: any) {
             </TouchableOpacity>
           )}
 
+          {user?.partyId != null && (
+            <TouchableOpacity style={[styles.cardLarge, { backgroundColor: '#10B981' }]}
+              onPress={() => navigation.navigate('ChallanPayments')} activeOpacity={0.85}>
+              <View style={styles.cardInner}>
+                <Text style={styles.cardIcon}>💳</Text>
+                <Text style={styles.cardTitle}>Payments</Text>
+                <Text style={styles.cardDesc}>View payment details & pay your challans</Text>
+                <Text style={styles.arrowText}>→</Text>
+              </View>
+            </TouchableOpacity>
+          )}
+
 
         </View>
         <View style={{ height: 20 }} />

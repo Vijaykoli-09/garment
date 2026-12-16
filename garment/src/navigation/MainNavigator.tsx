@@ -18,6 +18,7 @@ import OrderDetailScreen from '../screens/OrderDetailScreen';
 import CreditOrdersScreen from '../screens/CreditOrdersScreen';
 import MyStatementScreen from '../screens/MyStatementScreen';
 import DispatchChallanListScreen from '../screens/DispatchChallanListScreen';
+import ChallanPaymentsScreen from '../screens/ChallanPaymentsScreen';
 
 export type RootStackParamList = {
   Dashboard: undefined;
@@ -36,6 +37,7 @@ export type RootStackParamList = {
   CreditOrders: undefined;
   MyStatement: undefined;
   DispatchChallanList: undefined;
+  ChallanPayments: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -171,6 +173,12 @@ export default function MainNavigator() {
       <Stack.Screen
         name="DispatchChallanList"
         component={DispatchChallanListScreen}
+        options={{ headerShown: false }}
+      />
+
+      <Stack.Screen
+        name="ChallanPayments"
+        component={ChallanPaymentsScreen}
         options={{ headerShown: false }}
       />
 

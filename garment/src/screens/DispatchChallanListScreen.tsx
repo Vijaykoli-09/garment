@@ -1,34 +1,25 @@
 /**
  * DispatchChallanListScreen.tsx
  *
- * Party-facing list of their own UNPAID dispatch challans.
+ * Party-facing, VIEW-ONLY list of their own dispatch challans.
  *
- * - By default (no dates chosen) the latest 5 unpaid challans are shown,
- *   newest first, and "Show more" loads 5 more each time.
- * - If the user picks a From and/or To date, only unpaid challans inside
+ * - By default (no dates chosen) the latest 5 challans are shown,
+ *   newest first. "Show more" REPLACES them with the next 5 (and
+ *   "Show previous" goes back) — entries do not pile up.
+ * - If the user picks a From and/or To date, only challans inside
  *   that range are shown (still newest first, 5 at a time).
  * - Tapping a card expands it in place to show the item-level rows.
+ * - Payments are NOT made here — see ChallanPaymentsScreen (dashboard > Payments).
  */
 
-import React, { useContext, useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, FlatList,
   RefreshControl, ActivityIndicator, Alert,
-  Modal, TextInput,
 } from 'react-native';
-// npm install react-native-razorpay  (then pod install for iOS)
 import { AppContext } from '../context/AppContext';
-import RazorpayCheckout from 'react-native-razorpay';
-import { useUnpaidChallans } from '../hooks/useUnpaidChallans';
-import { challanPaymentApi } from '../api/api';
 import { useDispatchChallans, DispatchChallan, dispatchChallanTotals } from '../hooks/DispatchChallanRow';
 import CalendarModal, { toISODate, formatDisplay } from '../components/CalendarModal';
-
-// Public identifier only — safe to ship inside the app.
-// The key SECRET must live only on your backend (env var), never here.
-const RAZORPAY_KEY_ID = 'rzp_test_RlsdeJP7YBOLHZ';
-
-const input = { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, color: '#111' };
 
 const PAGE_SIZE = 5;
 
@@ -44,11 +35,8 @@ export default function DispatchChallanListScreen({ navigation }: any) {
   const [toDate, setToDate] = useState<Date | null>(null);
   const [pickerFor, setPickerFor] = useState<'from' | 'to' | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [visible, setVisible] = useState(PAGE_SIZE);
-  const [payFor, setPayFor] = useState<DispatchChallan | null>(null);
-  const [amount, setAmount] = useState('');
-  const [saving, setSaving] = useState(false);
-  const { unpaid, error: dueError, reload } = useUnpaidChallans(partyName);
+  const [page, setPage] = useState(0);
+  const listRef = useRef<FlatList<DispatchChallan>>(null);
 
   const hasRange = fromDate !== null || toDate !== null;
 
@@ -61,14 +49,17 @@ export default function DispatchChallanListScreen({ navigation }: any) {
     return filterByRange(from, to);
   }, [hasRange, challans, filterByRange, fromDate, toDate]);
 
-  const unpaidList = useMemo(
-    () => filtered.filter((c) => unpaid?.has(c.id)),
-    [filtered, unpaid],
-  );
-  const displayed = unpaidList.slice(0, visible);
+  const displayed = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const hasNext = filtered.length > (page + 1) * PAGE_SIZE;
+
+  const goToPage = (p: number) => {
+    setPage(p);
+    setExpandedId(null);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  };
 
   // Start again from the first 5 whenever the date range changes
-  useEffect(() => setVisible(PAGE_SIZE), [fromDate, toDate]);
+  useEffect(() => setPage(0), [fromDate, toDate]);
 
   const handleSelectDate = (d: Date) => {
     if (pickerFor === 'from') {
@@ -89,49 +80,6 @@ export default function DispatchChallanListScreen({ navigation }: any) {
   const clearDates = () => {
     setFromDate(null);
     setToDate(null);
-  };
-
-  const openPay = (item: DispatchChallan) => {
-    setPayFor(item);
-    setAmount(String(unpaid?.get(item.id) ?? ''));
-  };
-
-  const startPayment = async () => {
-    if (!payFor) return;
-    const challan = payFor;
-    setSaving(true);
-    try {
-      const { data: order } = await challanPaymentApi.createOrder({ challanId: challan.id, amount: Number(amount) });
-      setPayFor(null); // close our modal before Razorpay opens
-      const result: any = await RazorpayCheckout.open({
-        key: order.keyId,
-        order_id: order.orderId,
-        amount: order.amount,
-        currency: 'INR',
-        name: 'Dispatch Challan Payment',
-        description: `Challan No. ${challan.challanNo ?? challan.id}`,
-        prefill: { name: partyName },
-        theme: { color: '#d97706' },
-      });
-      try {
-        await challanPaymentApi.verify({
-          orderId: result.razorpay_order_id,
-          paymentId: result.razorpay_payment_id,
-          signature: result.razorpay_signature,
-        });
-        Alert.alert('Payment successful', 'Your account has been updated.');
-      } catch {
-        Alert.alert('Payment not yet recorded',
-          `Do not pay again. Contact us with payment ID ${result.razorpay_payment_id}.`);
-      }
-      refresh();
-      reload();
-    } catch (e: any) {
-      // Also reached when the user closes Razorpay.
-      Alert.alert('Payment not completed', e?.response?.data?.error ?? e?.description ?? 'Please try again.');
-    } finally {
-      setSaving(false);
-    }
   };
 
   const renderItem = ({ item }: { item: DispatchChallan }) => {
@@ -155,18 +103,9 @@ export default function DispatchChallanListScreen({ navigation }: any) {
           </View>
           <View style={{ alignItems: 'flex-end' }}>
             <Text style={s.cardAmt}>₹{Number(item.netAmt ?? 0).toLocaleString('en-IN')}</Text>
-            <View style={[s.statusBadge, s.statusBadgePending]}>
-              <Text style={[s.statusBadgeTxt, s.statusBadgeTxtPending]}>
-                DUE ₹{Number(unpaid?.get(item.id) ?? 0).toLocaleString('en-IN')}
-              </Text>
-            </View>
             <Text style={[s.chevron, expanded && s.chevronUp]}>›</Text>
           </View>
         </View>
-
-        <TouchableOpacity style={s.payBtn} onPress={() => openPay(item)}>
-          <Text style={s.payBtnTxt}>Pay</Text>
-        </TouchableOpacity>
 
         {expanded && (
           <View style={s.detail}>
@@ -239,56 +178,51 @@ export default function DispatchChallanListScreen({ navigation }: any) {
         )}
       </View>
 
-      {loading || (!unpaid && !dueError) ? (
+      {loading ? (
         <View style={s.center}><ActivityIndicator size="large" color="#d97706" /></View>
-      ) : error || dueError ? (
+      ) : error ? (
         <View style={s.center}>
-          <Text style={s.errorTxt}>{error || dueError}</Text>
-          <TouchableOpacity style={s.retryBtn} onPress={() => { retry(); reload(); }}>
+          <Text style={s.errorTxt}>{error}</Text>
+          <TouchableOpacity style={s.retryBtn} onPress={retry}>
             <Text style={s.retryTxt}>Retry</Text>
           </TouchableOpacity>
         </View>
       ) : (
         <FlatList
+          ref={listRef}
           data={displayed}
           keyExtractor={(item) => String(item.id)}
           renderItem={renderItem}
           contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={() => { refresh(); reload(); }} tintColor="#d97706" colors={['#d97706']} />
+            <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#d97706" colors={['#d97706']} />
           }
           ListFooterComponent={
-            unpaidList.length > visible ? (
-              <TouchableOpacity style={{ alignSelf: 'center', padding: 10 }} onPress={() => setVisible((v) => v + PAGE_SIZE)}>
-                <Text style={{ color: '#d97706', fontWeight: '700' }}>Show more</Text>
-              </TouchableOpacity>
+            page > 0 || hasNext ? (
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10 }}>
+                {page > 0 ? (
+                  <TouchableOpacity style={{ padding: 10 }} onPress={() => goToPage(page - 1)}>
+                    <Text style={{ color: '#d97706', fontWeight: '700' }}>‹ Show previous</Text>
+                  </TouchableOpacity>
+                ) : <View style={{ width: 100 }} />}
+                <Text style={{ color: '#94A3B8', fontSize: 12 }}>Page {page + 1}</Text>
+                {hasNext ? (
+                  <TouchableOpacity style={{ padding: 10 }} onPress={() => goToPage(page + 1)}>
+                    <Text style={{ color: '#d97706', fontWeight: '700' }}>Show more ›</Text>
+                  </TouchableOpacity>
+                ) : <View style={{ width: 100 }} />}
+              </View>
             ) : null
           }
           ListEmptyComponent={
             <View style={s.center}>
               <Text style={s.emptyTxt}>
-                {hasRange ? 'No unpaid challans in this date range.' : 'No unpaid challans.'}
+                {hasRange ? 'No challans in this date range.' : 'No dispatch challans yet.'}
               </Text>
             </View>
           }
         />
       )}
-
-      <Modal visible={payFor !== null} transparent animationType="slide" onRequestClose={() => setPayFor(null)}>
-        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}>
-          <View style={{ backgroundColor: '#fff', padding: 20, gap: 10 }}>
-            <Text style={s.cardTitle}>Pay Challan No. {payFor?.challanNo}</Text>
-            <TextInput style={input} value={amount} onChangeText={setAmount} keyboardType="decimal-pad"
-              placeholder="Amount to pay" placeholderTextColor="#9ca3af" />
-            <TouchableOpacity style={s.payBtn} disabled={saving} onPress={startPayment}>
-              <Text style={s.payBtnTxt}>{saving ? 'Please wait…' : 'Pay with Razorpay'}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setPayFor(null)} style={{ alignSelf: 'center', padding: 8 }}>
-              <Text style={{ color: '#6b7280' }}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
 
       <CalendarModal
         visible={pickerFor !== null}
@@ -327,33 +261,6 @@ const s = StyleSheet.create({
   dateSep: { fontSize: 14, color: '#9ca3af', fontWeight: '700' },
   clearBtn: { paddingHorizontal: 6, paddingVertical: 8 },
   clearBtnTxt: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
-
-  pendingFilterRow: {
-    flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10,
-    backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', gap: 8,
-  },
-  checkbox: {
-    width: 18, height: 18, borderRadius: 4, borderWidth: 1.5, borderColor: '#CBD5E1',
-    alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF',
-  },
-  checkboxChecked: { backgroundColor: '#d97706', borderColor: '#d97706' },
-  checkboxTick: { color: '#fff', fontSize: 12, fontWeight: '900' },
-  pendingFilterTxt: { fontSize: 13, fontWeight: '600', color: '#334155' },
-
-  statusBadge: {
-    marginTop: 4, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
-  },
-  statusBadgePaid: { backgroundColor: '#DCFCE7' },
-  statusBadgePending: { backgroundColor: '#FEF3C7' },
-  statusBadgeTxt: { fontSize: 10, fontWeight: '800', letterSpacing: 0.3 },
-  statusBadgeTxtPaid: { color: '#15803D' },
-  statusBadgeTxtPending: { color: '#b45309' },
-
-  payBtn: {
-    marginTop: 12, backgroundColor: '#d97706', borderRadius: 10, paddingVertical: 10,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  payBtnTxt: { color: '#fff', fontWeight: '800', fontSize: 13 },
 
   card: {
     backgroundColor: '#FFFFFF', borderRadius: 14, padding: 14, marginBottom: 12,
