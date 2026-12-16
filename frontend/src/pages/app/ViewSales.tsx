@@ -17,6 +17,7 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = {
   CREDIT_CARD:   "Credit Card",
   CREDIT_ORDER:  "Credit",
   ADVANCE_CREDIT:"Advance + Credit",
+  DIRECT_ORDER:  "Direct Order",
 };
 
 function paymentModeLabel(method: string): string {
@@ -29,6 +30,7 @@ function deriveStatus(order: any): "Paid" | "Partial" | "Credit Pending" {
       && order.paymentStatus !== "PAID")                            return "Partial";
   if (order.paymentMethod === "CREDIT_ORDER"
       && order.paymentStatus !== "PAID")                            return "Credit Pending";
+  if (order.paymentMethod === "DIRECT_ORDER")                       return "Credit Pending";
   return "Paid";
 }
 

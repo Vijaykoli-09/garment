@@ -135,15 +135,6 @@ export default function DashboardScreen({ navigation }: any) {
             </View>
           </TouchableOpacity>
 
-          <TouchableOpacity style={[styles.cardLarge, { backgroundColor: '#10B981' }]}
-            onPress={() => navigation.navigate('PaymentScreen')} activeOpacity={0.85}>
-            <View style={styles.cardInner}>
-              <Text style={styles.cardIcon}>💳</Text>
-              <Text style={styles.cardTitle}>Payments</Text>
-              <Text style={styles.cardDesc}>Check credit & payment records</Text>
-              <Text style={styles.arrowText}>→</Text>
-            </View>
-          </TouchableOpacity>
 
           {user?.partyId != null && (
             <TouchableOpacity style={[styles.cardLarge, { backgroundColor: '#b93e4c' }]}
@@ -169,29 +160,6 @@ export default function DashboardScreen({ navigation }: any) {
             </TouchableOpacity>
           )}
 
-          {/* Credit Orders card — purple, shows pending badge */}
-          <TouchableOpacity style={[styles.cardLarge, { backgroundColor: '#7C3AED' }]}
-            onPress={() => navigation.navigate('CreditOrders')} activeOpacity={0.85}>
-            <View style={styles.cardInner}>
-              {/* Badge — only visible when there are pending orders */}
-              {pendingCreditCount > 0 && (
-                <View style={styles.pendingBadge}>
-                  <Text style={styles.pendingBadgeTxt}>
-                    {pendingCreditCount} pending
-                  </Text>
-                </View>
-              )}
-              <Text style={styles.cardIcon}>📋</Text>
-              <Text style={styles.cardTitle}>Credit Orders</Text>
-              <Text style={styles.cardDesc}>
-                {pendingCreditCount > 0
-                  ? `${pendingCreditCount} order${pendingCreditCount > 1 ? 's' : ''} due · pay within 60 days`
-                  : 'All credit dues cleared ✅'
-                }
-              </Text>
-              <Text style={styles.arrowText}>→</Text>
-            </View>
-          </TouchableOpacity>
 
         </View>
         <View style={{ height: 20 }} />

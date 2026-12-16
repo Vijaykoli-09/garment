@@ -177,6 +177,8 @@ public class SecurityConfig {
                       // ── Mobile orders — JWT required ───────────────────────
                       .requestMatchers("/api/orders/**").authenticated()
 
+                      .requestMatchers("/error").permitAll()
+
                       .anyRequest().authenticated()
               )
               .userDetailsService(customUserDetailsService)

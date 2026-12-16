@@ -1,8 +1,8 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export const BASE_URL = 'https://garment-1-1v21.onrender.com/api';
-// export const BASE_URL = 'http://192.168.1.21:8080/api';
+// export const BASE_URL = 'https://garment-1-1v21.onrender.com/api';
+export const BASE_URL = 'http://192.168.1.16:8080/api';
 
 // ════════════════════════════════════════════════════════════════════
 // AXIOS INSTANCE
@@ -388,6 +388,9 @@ export const orderApi = {
   createRazorpayOrder: (data: CreateRazorpayOrderPayload) =>
     api.post<CreateRazorpayOrderResponse>('/orders/create-razorpay-order', data),
 
+  placeOrder: (data: Pick<CreateRazorpayOrderPayload, 'items' | 'deliveryAddress'>) =>
+    api.post<{ id?: number; orderId?: number; totalAmount: number }>('/orders/place', data),
+
   verifyPayment: (data: VerifyPaymentPayload) =>
     api.post('/orders/verify-payment', data),
 
@@ -487,3 +490,16 @@ export const statementRawApi = {
 };
 
 export default api;
+export interface ChallanPayment {
+  challanId: number;
+  amount: number;
+  status: 'SUBMITTED' | 'CONFIRMED' | 'REJECTED';
+}
+
+export const challanPaymentApi = {
+  mine: () => api.get<ChallanPayment[]>('/challan-payments/mine'),
+  createOrder: (data: { challanId: number; amount: number }) =>
+    api.post<{ keyId: string; orderId: string; amount: number }>('/challan-payments/order', data),
+  verify: (data: { orderId: string; paymentId: string; signature: string }) =>
+    api.post('/challan-payments/verify', data),
+};

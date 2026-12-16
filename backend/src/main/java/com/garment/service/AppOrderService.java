@@ -81,6 +81,9 @@ public class AppOrderService {
         double totalAmount = subtotal + gstAmount;
 
         PaymentMethod method = parsePaymentMethod(req.getPaymentMethod());
+        if (method == PaymentMethod.DIRECT_ORDER) {
+            throw new RuntimeException("Use /api/orders/place for direct orders.");
+        }
 
         // ── Credit validation ─────────────────────────────────────────
         if (method == PaymentMethod.CREDIT_ORDER || method == PaymentMethod.ADVANCE_CREDIT) {
@@ -173,6 +176,57 @@ public class AppOrderService {
                 saved.getPaymentMethod().name(),
                 saved.getCreatedAt().toString()
         );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // DIRECT ORDER — no payment step, accepted automatically
+    // ════════════════════════════════════════════════════════════════
+    @Transactional
+    public AppOrderResponse placeOrder(String customerPhone, AppRazorpayOrderRequest req) {
+
+        CustomerRegistration customer = customerRepo.findByPhone(customerPhone)
+                .orElseThrow(() -> new RuntimeException("Customer not found."));
+
+        if (customer.getPartyId() == null) {
+            throw new RuntimeException("Your account is pending approval. Please contact admin.");
+        }
+        if (req.getItems() == null || req.getItems().isEmpty()) {
+            throw new RuntimeException("Your cart is empty.");
+        }
+
+        double subtotal  = req.getItems().stream()
+                .mapToDouble(AppOrderItemRequest::safeItemTotal)
+                .sum();
+        double gstAmount = subtotal * 0.18;
+
+        AppOrder order = new AppOrder();
+        order.setCustomer(customer);
+        order.setSubtotal(subtotal);
+        order.setGstAmount(gstAmount);
+        order.setTotalAmount(subtotal + gstAmount);
+        order.setPaymentMethod(PaymentMethod.DIRECT_ORDER);
+        order.setPaymentStatus(PaymentStatus.PENDING);
+        order.setOrderStatus(OrderStatus.ACCEPTED);
+        order.setDeliveryAddress(
+                req.getDeliveryAddress() != null ? req.getDeliveryAddress() : customer.getDeliveryAddress()
+        );
+        order.setCreatedAt(LocalDateTime.now());
+
+        for (AppOrderItemRequest itemReq : req.getItems()) {
+            AppOrderItem item = new AppOrderItem();
+            item.setOrder(order);
+            item.setProductId(itemReq.getProductId());
+            item.setProductName(itemReq.getProductName());
+            item.setSelectedSize(itemReq.getSelectedSize());
+            item.setQuantity(itemReq.getQuantity());
+            item.setPricePerPc(itemReq.getPricePerPc());
+            item.setItemTotal(itemReq.safeItemTotal());
+            order.getItems().add(item);
+        }
+
+        AppOrder saved = orderRepo.save(order);
+        createSaleOrderFromAppOrder(saved);
+        return AppOrderResponse.from(saved);
     }
 
     // ════════════════════════════════════════════════════════════════

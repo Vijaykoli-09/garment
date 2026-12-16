@@ -1,59 +1,36 @@
 /**
  * DispatchChallanListScreen.tsx
  *
- * Party-facing list of their own dispatch challans, with a from/to
- * date filter (reusing the same CalendarModal used by PartyStatement
- * / PartyOrders). Tapping a card expands it in place to show the
- * item-level rows — no navigation, no extra libraries, just the data
- * already returned by useDispatchChallans.
+ * Party-facing list of their own UNPAID dispatch challans.
+ *
+ * - By default (no dates chosen) the latest 5 unpaid challans are shown,
+ *   newest first, and "Show more" loads 5 more each time.
+ * - If the user picks a From and/or To date, only unpaid challans inside
+ *   that range are shown (still newest first, 5 at a time).
+ * - Tapping a card expands it in place to show the item-level rows.
  */
 
-import React, { useContext, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, FlatList,
   RefreshControl, ActivityIndicator, Alert,
+  Modal, TextInput,
 } from 'react-native';
 // npm install react-native-razorpay  (then pod install for iOS)
-import RazorpayCheckout from 'react-native-razorpay';
 import { AppContext } from '../context/AppContext';
+import RazorpayCheckout from 'react-native-razorpay';
+import { useUnpaidChallans } from '../hooks/useUnpaidChallans';
+import { challanPaymentApi } from '../api/api';
 import { useDispatchChallans, DispatchChallan, dispatchChallanTotals } from '../hooks/DispatchChallanRow';
-import CalendarModal, { toISODate, formatDisplay, defaultFromDate } from '../components/CalendarModal';
+import CalendarModal, { toISODate, formatDisplay } from '../components/CalendarModal';
 
 // Public identifier only — safe to ship inside the app.
 // The key SECRET must live only on your backend (env var), never here.
 const RAZORPAY_KEY_ID = 'rzp_test_RlsdeJP7YBOLHZ';
 
-// Point this at your own backend. The backend is what actually talks to
-// Razorpay's Orders API using the key secret, and verifies the signature
-// after checkout completes.
-const API_BASE_URL = 'https://your-api.example.com';
+const input = { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, color: '#111' };
 
-async function createRazorpayOrder(challan: DispatchChallan) {
-  const res = await fetch(`${API_BASE_URL}/api/payments/create-order`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      challanId: challan.id,
-      amount: Number(challan.netAmt ?? 0), // rupees; backend converts to paise
-    }),
-  });
-  if (!res.ok) throw new Error('Could not start payment. Please try again.');
-  return res.json() as Promise<{ orderId: string; amountPaise: number }>;
-}
-
-async function verifyRazorpayPayment(challanId: number, payment: {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
-}) {
-  const res = await fetch(`${API_BASE_URL}/api/payments/verify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ challanId, ...payment }),
-  });
-  if (!res.ok) throw new Error('Payment received but verification failed.');
-  return res.json() as Promise<{ status: 'paid' | 'pending' }>;
-}
+const PAGE_SIZE = 5;
 
 export default function DispatchChallanListScreen({ navigation }: any) {
   const { user } = useContext(AppContext);
@@ -62,65 +39,98 @@ export default function DispatchChallanListScreen({ navigation }: any) {
   const { loading, refreshing, error, challans, filterByRange, refresh, retry } =
     useDispatchChallans(partyName);
 
-  const [fromDate, setFromDate] = useState<Date>(defaultFromDate(29));
-  const [toDate, setToDate] = useState<Date>(new Date());
+  // No default dates — null means "not chosen" (placeholder is shown)
+  const [fromDate, setFromDate] = useState<Date | null>(null);
+  const [toDate, setToDate] = useState<Date | null>(null);
   const [pickerFor, setPickerFor] = useState<'from' | 'to' | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [pendingOnly, setPendingOnly] = useState<boolean>(false);
-  const [payingId, setPayingId] = useState<number | null>(null);
-  // Optimistic local overrides, keyed by challan id, in case the list from
-  // the backend hasn't refreshed with the new status yet.
-  const [paidOverrides, setPaidOverrides] = useState<Record<number, boolean>>({});
+  const [visible, setVisible] = useState(PAGE_SIZE);
+  const [payFor, setPayFor] = useState<DispatchChallan | null>(null);
+  const [amount, setAmount] = useState('');
+  const [saving, setSaving] = useState(false);
+  const { unpaid, error: dueError, reload } = useUnpaidChallans(partyName);
 
-  const isPaid = (item: DispatchChallan) => {
-    if (paidOverrides[item.id] !== undefined) return paidOverrides[item.id];
-    return String((item as any).paymentStatus ?? '').toLowerCase() === 'paid';
+  const hasRange = fromDate !== null || toDate !== null;
+
+  // No dates chosen  -> all of this party's challans (already newest first)
+  // Dates chosen     -> only challans inside that range (newest first)
+  const filtered = useMemo(() => {
+    if (!hasRange) return challans;
+    const from = fromDate ? toISODate(fromDate) : '1900-01-01';
+    const to   = toDate   ? toISODate(toDate)   : toISODate(new Date());
+    return filterByRange(from, to);
+  }, [hasRange, challans, filterByRange, fromDate, toDate]);
+
+  const unpaidList = useMemo(
+    () => filtered.filter((c) => unpaid?.has(c.id)),
+    [filtered, unpaid],
+  );
+  const displayed = unpaidList.slice(0, visible);
+
+  // Start again from the first 5 whenever the date range changes
+  useEffect(() => setVisible(PAGE_SIZE), [fromDate, toDate]);
+
+  const handleSelectDate = (d: Date) => {
+    if (pickerFor === 'from') {
+      if (toDate && d > toDate) {
+        Alert.alert('Invalid range', 'From date cannot be after To date.');
+        return;
+      }
+      setFromDate(d);
+    } else if (pickerFor === 'to') {
+      if (fromDate && d < fromDate) {
+        Alert.alert('Invalid range', 'To date cannot be before From date.');
+        return;
+      }
+      setToDate(d);
+    }
   };
 
-  const filtered = useMemo(
-    () => filterByRange(toISODate(fromDate), toISODate(toDate)),
-    [filterByRange, fromDate, toDate],
-  );
+  const clearDates = () => {
+    setFromDate(null);
+    setToDate(null);
+  };
 
-  const displayed = useMemo(
-    () => (pendingOnly ? filtered.filter((c) => !isPaid(c)) : filtered),
-    [filtered, pendingOnly, paidOverrides],
-  );
+  const openPay = (item: DispatchChallan) => {
+    setPayFor(item);
+    setAmount(String(unpaid?.get(item.id) ?? ''));
+  };
 
-  const handlePay = async (item: DispatchChallan) => {
-    setPayingId(item.id);
+  const startPayment = async () => {
+    if (!payFor) return;
+    const challan = payFor;
+    setSaving(true);
     try {
-      const order = await createRazorpayOrder(item);
-      const result = await RazorpayCheckout.open({
-        key: RAZORPAY_KEY_ID,
+      const { data: order } = await challanPaymentApi.createOrder({ challanId: challan.id, amount: Number(amount) });
+      setPayFor(null); // close our modal before Razorpay opens
+      const result: any = await RazorpayCheckout.open({
+        key: order.keyId,
         order_id: order.orderId,
-        amount: order.amountPaise,
+        amount: order.amount,
         currency: 'INR',
         name: 'Dispatch Challan Payment',
-        description: `Challan No. ${item.challanNo ?? item.id}`,
+        description: `Challan No. ${challan.challanNo ?? challan.id}`,
         prefill: { name: partyName },
+        theme: { color: '#d97706' },
       });
-
-      const verified = await verifyRazorpayPayment(item.id, {
-        razorpay_payment_id: result.razorpay_payment_id,
-        razorpay_order_id: result.razorpay_order_id,
-        razorpay_signature: result.razorpay_signature,
-      });
-
-      setPaidOverrides((prev) => ({ ...prev, [item.id]: verified.status === 'paid' }));
-      if (verified.status === 'paid') {
-        Alert.alert('Payment successful', `Challan No. ${item.challanNo ?? item.id} is now marked paid.`);
-        refresh();
-      } else {
-        Alert.alert('Payment pending', 'We received your payment but it is still being confirmed.');
+      try {
+        await challanPaymentApi.verify({
+          orderId: result.razorpay_order_id,
+          paymentId: result.razorpay_payment_id,
+          signature: result.razorpay_signature,
+        });
+        Alert.alert('Payment successful', 'Your account has been updated.');
+      } catch {
+        Alert.alert('Payment not yet recorded',
+          `Do not pay again. Contact us with payment ID ${result.razorpay_payment_id}.`);
       }
-    } catch (err: any) {
-      // Razorpay throws on user cancel too — don't show a scary alert for that.
-      if (err?.code !== 'PAYMENT_CANCELLED' && err?.description !== 'Payment cancelled') {
-        Alert.alert('Payment failed', err?.message || 'Something went wrong. Please try again.');
-      }
+      refresh();
+      reload();
+    } catch (e: any) {
+      // Also reached when the user closes Razorpay.
+      Alert.alert('Payment not completed', e?.response?.data?.error ?? e?.description ?? 'Please try again.');
     } finally {
-      setPayingId(null);
+      setSaving(false);
     }
   };
 
@@ -128,8 +138,6 @@ export default function DispatchChallanListScreen({ navigation }: any) {
     const { totalBoxes, totalPcs } = dispatchChallanTotals(item);
     const expanded = expandedId === item.id;
     const rows = Array.isArray(item.rows) ? item.rows : [];
-    const paid = isPaid(item);
-    const isPaying = payingId === item.id;
 
     return (
       <TouchableOpacity
@@ -147,31 +155,18 @@ export default function DispatchChallanListScreen({ navigation }: any) {
           </View>
           <View style={{ alignItems: 'flex-end' }}>
             <Text style={s.cardAmt}>₹{Number(item.netAmt ?? 0).toLocaleString('en-IN')}</Text>
-            <View style={[s.statusBadge, paid ? s.statusBadgePaid : s.statusBadgePending]}>
-              <Text style={[s.statusBadgeTxt, paid ? s.statusBadgeTxtPaid : s.statusBadgeTxtPending]}>
-                {paid ? 'PAID' : 'PENDING'}
+            <View style={[s.statusBadge, s.statusBadgePending]}>
+              <Text style={[s.statusBadgeTxt, s.statusBadgeTxtPending]}>
+                DUE ₹{Number(unpaid?.get(item.id) ?? 0).toLocaleString('en-IN')}
               </Text>
             </View>
             <Text style={[s.chevron, expanded && s.chevronUp]}>›</Text>
           </View>
         </View>
 
-        {!paid && (
-          <TouchableOpacity
-            style={s.payBtn}
-            disabled={isPaying}
-            onPress={(e) => {
-              e.stopPropagation();
-              handlePay(item);
-            }}
-          >
-            {isPaying ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Text style={s.payBtnTxt}>Pay Now</Text>
-            )}
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity style={s.payBtn} onPress={() => openPay(item)}>
+          <Text style={s.payBtnTxt}>Pay</Text>
+        </TouchableOpacity>
 
         {expanded && (
           <View style={s.detail}>
@@ -226,32 +221,30 @@ export default function DispatchChallanListScreen({ navigation }: any) {
       <View style={s.filterRow}>
         <TouchableOpacity style={s.dateChip} onPress={() => setPickerFor('from')}>
           <Text style={s.dateChipLabel}>From</Text>
-          <Text style={s.dateChipValue}>{formatDisplay(fromDate)}</Text>
+          <Text style={[s.dateChipValue, !fromDate && s.dateChipPlaceholder]}>
+            {fromDate ? formatDisplay(fromDate) : 'Select date'}
+          </Text>
         </TouchableOpacity>
         <Text style={s.dateSep}>→</Text>
         <TouchableOpacity style={s.dateChip} onPress={() => setPickerFor('to')}>
           <Text style={s.dateChipLabel}>To</Text>
-          <Text style={s.dateChipValue}>{formatDisplay(toDate)}</Text>
+          <Text style={[s.dateChipValue, !toDate && s.dateChipPlaceholder]}>
+            {toDate ? formatDisplay(toDate) : 'Select date'}
+          </Text>
         </TouchableOpacity>
+        {hasRange && (
+          <TouchableOpacity style={s.clearBtn} onPress={clearDates}>
+            <Text style={s.clearBtnTxt}>Clear</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
-      <TouchableOpacity
-        style={s.pendingFilterRow}
-        activeOpacity={0.7}
-        onPress={() => setPendingOnly((v) => !v)}
-      >
-        <View style={[s.checkbox, pendingOnly && s.checkboxChecked]}>
-          {pendingOnly && <Text style={s.checkboxTick}>✓</Text>}
-        </View>
-        <Text style={s.pendingFilterTxt}>Show pending only</Text>
-      </TouchableOpacity>
-
-      {loading ? (
+      {loading || (!unpaid && !dueError) ? (
         <View style={s.center}><ActivityIndicator size="large" color="#d97706" /></View>
-      ) : error ? (
+      ) : error || dueError ? (
         <View style={s.center}>
-          <Text style={s.errorTxt}>{error}</Text>
-          <TouchableOpacity style={s.retryBtn} onPress={retry}>
+          <Text style={s.errorTxt}>{error || dueError}</Text>
+          <TouchableOpacity style={s.retryBtn} onPress={() => { retry(); reload(); }}>
             <Text style={s.retryTxt}>Retry</Text>
           </TouchableOpacity>
         </View>
@@ -262,23 +255,46 @@ export default function DispatchChallanListScreen({ navigation }: any) {
           renderItem={renderItem}
           contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor="#d97706" colors={['#d97706']} />
+            <RefreshControl refreshing={refreshing} onRefresh={() => { refresh(); reload(); }} tintColor="#d97706" colors={['#d97706']} />
+          }
+          ListFooterComponent={
+            unpaidList.length > visible ? (
+              <TouchableOpacity style={{ alignSelf: 'center', padding: 10 }} onPress={() => setVisible((v) => v + PAGE_SIZE)}>
+                <Text style={{ color: '#d97706', fontWeight: '700' }}>Show more</Text>
+              </TouchableOpacity>
+            ) : null
           }
           ListEmptyComponent={
             <View style={s.center}>
               <Text style={s.emptyTxt}>
-                {pendingOnly ? 'No pending challans in this date range.' : 'No dispatch challans in this date range.'}
+                {hasRange ? 'No unpaid challans in this date range.' : 'No unpaid challans.'}
               </Text>
             </View>
           }
         />
       )}
 
+      <Modal visible={payFor !== null} transparent animationType="slide" onRequestClose={() => setPayFor(null)}>
+        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' }}>
+          <View style={{ backgroundColor: '#fff', padding: 20, gap: 10 }}>
+            <Text style={s.cardTitle}>Pay Challan No. {payFor?.challanNo}</Text>
+            <TextInput style={input} value={amount} onChangeText={setAmount} keyboardType="decimal-pad"
+              placeholder="Amount to pay" placeholderTextColor="#9ca3af" />
+            <TouchableOpacity style={s.payBtn} disabled={saving} onPress={startPayment}>
+              <Text style={s.payBtnTxt}>{saving ? 'Please wait…' : 'Pay with Razorpay'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setPayFor(null)} style={{ alignSelf: 'center', padding: 8 }}>
+              <Text style={{ color: '#6b7280' }}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       <CalendarModal
         visible={pickerFor !== null}
-        initialDate={pickerFor === 'from' ? fromDate : toDate}
+        initialDate={(pickerFor === 'from' ? fromDate : toDate) ?? new Date()}
         maxDate={new Date()}
-        onSelect={(d) => (pickerFor === 'from' ? setFromDate(d) : setToDate(d))}
+        onSelect={handleSelectDate}
         onClose={() => setPickerFor(null)}
       />
     </View>
@@ -307,7 +323,10 @@ const s = StyleSheet.create({
   },
   dateChipLabel: { fontSize: 10, fontWeight: '700', color: '#c2410c', marginBottom: 2 },
   dateChipValue: { fontSize: 13, fontWeight: '700', color: '#1f2937' },
+  dateChipPlaceholder: { color: '#9ca3af', fontWeight: '500' },
   dateSep: { fontSize: 14, color: '#9ca3af', fontWeight: '700' },
+  clearBtn: { paddingHorizontal: 6, paddingVertical: 8 },
+  clearBtnTxt: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
 
   pendingFilterRow: {
     flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10,

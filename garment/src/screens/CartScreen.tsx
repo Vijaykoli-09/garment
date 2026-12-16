@@ -61,7 +61,6 @@ export default function CartScreen({ navigation }: any) {
   const {
     cart, removeFromCart, updateCartItem, clearCart,
     cartTotal, cartTotalWithGst,
-    creditApproved, availableCredit,
   } = useContext(AppContext);
 
   const groups     = useMemo(() => groupCart(cart), [cart]);
@@ -278,14 +277,6 @@ export default function CartScreen({ navigation }: any) {
                 </Text>
               </View>
 
-              {creditApproved && (
-                <View style={[s.creditRow, cartTotalWithGst > availableCredit && s.creditRowRed]}>
-                  <Text style={s.creditLbl}>Available Credit</Text>
-                  <Text style={[s.creditVal, { color: cartTotalWithGst <= availableCredit ? '#059669' : '#DC2626' }]}>
-                    ₹{availableCredit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                  </Text>
-                </View>
-              )}
             </View>
             <View style={{ height: 110 }} />
           </View>

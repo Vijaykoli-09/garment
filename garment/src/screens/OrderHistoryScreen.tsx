@@ -33,6 +33,7 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CREDIT_CARD:   '💳 Credit Card',
   CREDIT_ORDER:  '📋 Credit Order',
   ADVANCE_CREDIT:'🔀 Advance + Credit',
+  DIRECT_ORDER:  '🧾 Direct Order',
 };
 
 // Filter tabs — what the customer wants to track
@@ -126,15 +127,7 @@ export default function OrderHistoryScreen({ navigation }: any) {
 
         {/* Bottom: payment method + payment status + total */}
         <View style={s.cardBottom}>
-          <View>
-            <Text style={s.paymentMethod}>
-              {PAYMENT_METHOD_LABELS[item.paymentMethod] ?? item.paymentMethod}
-            </Text>
-            {/* Payment status — smaller, secondary info */}
-            <View style={[s.paymentStatusBadge, { backgroundColor: ps.bg }]}>
-              <Text style={[s.paymentStatusTxt, { color: ps.color }]}>{ps.label}</Text>
-            </View>
-          </View>
+          <View />
           <Text style={s.totalAmt}>
             ₹{item.totalAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
           </Text>
@@ -175,9 +168,6 @@ export default function OrderHistoryScreen({ navigation }: any) {
                   <Text style={[s.orderStatusTxt, { color: os.color, fontSize: 14 }]}>
                     {os.emoji}  {os.label}
                   </Text>
-                </View>
-                <View style={[s.paymentStatusBadge, { backgroundColor: ps.bg, paddingHorizontal: 10, paddingVertical: 6 }]}>
-                  <Text style={[s.paymentStatusTxt, { color: ps.color }]}>{ps.label}</Text>
                 </View>
               </View>
 
@@ -225,20 +215,12 @@ export default function OrderHistoryScreen({ navigation }: any) {
               ))}
 
               {/* Payment breakdown */}
-              <Text style={s.detailSection}>💰 Payment</Text>
+              <Text style={s.detailSection}>💰 Amount</Text>
               <View style={s.detailCard}>
                 {[
                   ['Subtotal',          `₹${selected.subtotal?.toLocaleString('en-IN', { maximumFractionDigits: 0 }) ?? '—'}`],
                   ['GST (18%)',         `₹${selected.gstAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 }) ?? '—'}`],
                   ['Total',             `₹${selected.totalAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 }) ?? '—'}`],
-                  ['Payment Method',    PAYMENT_METHOD_LABELS[selected.paymentMethod] ?? selected.paymentMethod],
-                  ...(selected.advanceAmount > 0 ? [
-                    ['Advance Paid (30%)', `₹${selected.advanceAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`],
-                    ['Credit (70%)',       `₹${selected.creditAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`],
-                  ] : []),
-                  ...(selected.paymentMethod === 'CREDIT_ORDER' && selected.creditAmount > 0 ? [
-                    ['Credit Amount', `₹${selected.creditAmount?.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`],
-                  ] : []),
                 ].map(([lbl, val]) => (
                   <View key={lbl} style={s.detailRow}>
                     <Text style={s.detailLbl}>{lbl}</Text>

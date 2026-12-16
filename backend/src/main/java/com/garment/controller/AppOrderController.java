@@ -42,6 +42,17 @@ public class AppOrderController {
         }
     }
 
+    // ── Direct order (no payment) ──────────────────────────────────
+    @PostMapping("/place")
+    public ResponseEntity<?> placeOrder(@RequestBody AppRazorpayOrderRequest req,
+                                        Principal principal) {
+        try {
+            return ResponseEntity.ok(ApporderService.placeOrder(principal.getName(), req));
+        } catch (RuntimeException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
     // ── Step 2: Verify payment signature ──────────────────────────
     @PostMapping("/verify-payment")
     public ResponseEntity<?> verifyPayment(@RequestBody AppVerifyPaymentRequest req) {

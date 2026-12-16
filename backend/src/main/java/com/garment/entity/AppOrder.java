@@ -66,7 +66,7 @@ public class AppOrder {
 
     // ── Enums ────────────────────────────────────────────────────────
     public enum PaymentMethod {
-        UPI, BANK_TRANSFER, DEBIT_CARD, CREDIT_CARD, CREDIT_ORDER, ADVANCE_CREDIT
+        UPI, BANK_TRANSFER, DEBIT_CARD, CREDIT_CARD, CREDIT_ORDER, ADVANCE_CREDIT, DIRECT_ORDER
     }
 
     public enum PaymentStatus {

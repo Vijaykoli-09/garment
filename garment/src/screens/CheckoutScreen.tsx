@@ -1,9 +1,11 @@
-import React, { useContext, useMemo } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import {
+  Alert,
   View, Text, FlatList, StyleSheet, TouchableOpacity,
   Image, StatusBar,
 } from 'react-native';
 import { AppContext, CartItem } from '../context/AppContext';
+import { orderApi } from '../api/api';
 
 // ── Same grouping logic as CartScreen ────────────────────────────────
 interface ProductGroup {
@@ -48,15 +50,43 @@ function groupCart(cart: CartItem[]): ProductGroup[] {
 
 // ════════════════════════════════════════════════════════════════════
 export default function CheckoutScreen({ navigation }: any) {
-  const { cart, cartTotal, cartTotalWithGst, user, creditApproved, availableCredit } = useContext(AppContext);
+  const { cart, cartTotal, cartTotalWithGst, user, clearCart } = useContext(AppContext);
+  const [placing, setPlacing] = useState(false);
+
+  const placeOrder = async () => {
+    if (cart.length === 0) return;
+    setPlacing(true);
+    try {
+      const { data } = await orderApi.placeOrder({
+        items: cart.map(item => ({
+          productId:    item.productId,
+          productName:  item.name,
+          selectedSize: item.selectedSize,
+          quantity:     item.quantity,
+          pricePerPc:   item.pcsPerBox > 0 ? item.pricePerBox / item.pcsPerBox : (item.pricePerPc ?? 0),
+        })),
+        deliveryAddress: (user as any)?.deliveryAddress ?? '',
+      });
+      clearCart();
+      Alert.alert(
+        '✅ Order Placed!',
+        `Order #${data.orderId ?? data.id} placed.\nAmount: ₹${data.totalAmount.toFixed(2)}`,
+        [{ text: 'View Orders', onPress: () => navigation.navigate('OrderHistory') }],
+        { cancelable: false },
+      );
+    } catch (e: any) {
+      Alert.alert('❌ Order Failed', e?.response?.data?.error ?? e?.response?.data?.message ?? 'Could not place order.');
+    } finally {
+      setPlacing(false);
+    }
+  };
 
   const groups    = useMemo(() => groupCart(cart), [cart]);
   const gstAmount = cartTotal * 0.18;
-  const canAfford = !creditApproved || cartTotalWithGst <= availableCredit;
   
   // ── Party ID validation ────────────────────────────────────────
   const hasPartyId = user?.partyId != null && user.partyId > 0;
-  const canProceed = canAfford && hasPartyId;
+  const canProceed = hasPartyId && cart.length > 0;
 
   // ── Read-only product card — same visual as CartScreen but no controls ──
   const ProductCard = ({ group }: { group: ProductGroup }) => (
@@ -197,15 +227,6 @@ export default function CheckoutScreen({ navigation }: any) {
                 </Text>
               </View>
 
-              {creditApproved && (
-                <View style={[s.creditRow, !canAfford && s.creditRowRed]}>
-                  <Text style={s.creditLbl}>Available Credit</Text>
-                  <Text style={[s.creditVal, { color: canAfford ? '#059669' : '#DC2626' }]}>
-                    ₹{availableCredit.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                  </Text>
-                </View>
-              )}
-              
               {!hasPartyId && (
                 <View style={s.warningCard}>
                   <Text style={s.warningIcon}>⚠️</Text>
@@ -231,15 +252,13 @@ export default function CheckoutScreen({ navigation }: any) {
         </View>
         <TouchableOpacity
           style={[s.payBtn, !canProceed && s.payBtnOff]}
-          onPress={() => navigation.navigate('PaymentMethod')}
-          disabled={!canProceed}
+          onPress={placeOrder}
+          disabled={!canProceed || placing}
         >
           <Text style={s.payBtnTxt}>
-            {!hasPartyId 
-              ? '⚠️ Account Pending' 
-              : !canAfford 
-                ? '⚠️ Credit Exceeded' 
-                : 'Select Payment →'}
+            {!hasPartyId
+              ? '⚠️ Account Pending'
+              : placing ? 'Placing…' : 'Place Order'}
           </Text>
         </TouchableOpacity>
       </View>
