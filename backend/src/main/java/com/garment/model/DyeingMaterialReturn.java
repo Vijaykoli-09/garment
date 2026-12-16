@@ -18,6 +18,11 @@ public class DyeingMaterialReturn {
     private LocalDate dated;
     private String partyName;
     private Long partyId;
+    @Column(name = "received_party_name")
+    private String receivedPartyName;
+
+    @Column(name = "received_party_id")
+    private Long receivedPartyId;
     private Long inwardId;
     private String vehicleNo;
     private String through;
@@ -49,6 +54,12 @@ public class DyeingMaterialReturn {
 
     public Long getPartyId() { return partyId; }
     public void setPartyId(Long partyId) { this.partyId = partyId; }
+
+    public String getReceivedPartyName() { return receivedPartyName; }
+    public void setReceivedPartyName(String receivedPartyName) { this.receivedPartyName = receivedPartyName; }
+
+    public Long getReceivedPartyId() { return receivedPartyId; }
+    public void setReceivedPartyId(Long receivedPartyId) { this.receivedPartyId = receivedPartyId; }
 
     public Long getInwardId() { return inwardId; }
     public void setInwardId(Long inwardId) { this.inwardId = inwardId; }

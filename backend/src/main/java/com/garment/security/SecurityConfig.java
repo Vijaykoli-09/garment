@@ -171,6 +171,8 @@ public class SecurityConfig {
                       .requestMatchers("/api/self-transfer/**").permitAll()
                       .requestMatchers("/api/dyeing-outstanding-settlements/**").permitAll()
                       .requestMatchers("/api/finishing-outstanding-settlements/**").permitAll()
+                      .requestMatchers("/api/purchase/**").permitAll()
+                      .requestMatchers("/api/material-purchase/return-item/**").permitAll()
 
                       // ── Mobile orders — JWT required ───────────────────────
                       .requestMatchers("/api/orders/**").authenticated()

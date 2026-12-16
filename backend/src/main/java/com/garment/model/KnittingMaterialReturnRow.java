@@ -31,6 +31,7 @@ public class KnittingMaterialReturnRow {
     @JoinColumn(name = "shade_code")
     private Shade shade;
 
+    private String yarnName;
     private String rolls;
     private Integer wtPerBox;
     private Double weight;

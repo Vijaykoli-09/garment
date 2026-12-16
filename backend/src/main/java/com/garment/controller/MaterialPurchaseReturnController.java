@@ -17,22 +17,24 @@ import com.garment.DTO.MaterialPurchaseReturnItemDTO;
 import com.garment.DTO.MaterialPurchaseReturnRequestDTO;
 import com.garment.DTO.MaterialPurchaseReturnResponseDTO;
 import com.garment.service.MaterialPurchaseReturnService;
+import com.garment.serviceImpl.PurchaseEntryReturnLookupService;
+import com.garment.serviceImpl.PurchaseEntryReturnLookupService.PurchaseEntryReturnItemDTO;
 
 import lombok.RequiredArgsConstructor;
 
 @RestController
-@RequestMapping("/api/purchase/return-item")
+@RequestMapping("/api/material-purchase/return-item")
 @RequiredArgsConstructor
-@CrossOrigin(origins = "http://localhost:3000")
+@CrossOrigin(originPatterns = "*")
 public class MaterialPurchaseReturnController {
 
     private final MaterialPurchaseReturnService service;
+    private final PurchaseEntryReturnLookupService entryLookupService;
 
     @PostMapping
     public ResponseEntity<MaterialPurchaseReturnResponseDTO> create(
             @RequestBody MaterialPurchaseReturnRequestDTO dto) {
-        var created = service.create(dto);
-        return ResponseEntity.ok(service.toResponseDTO(created));
+        return ResponseEntity.ok(service.toResponseDTO(service.create(dto)));
     }
 
     @GetMapping
@@ -49,8 +51,7 @@ public class MaterialPurchaseReturnController {
     public ResponseEntity<MaterialPurchaseReturnResponseDTO> update(
             @PathVariable Long id,
             @RequestBody MaterialPurchaseReturnRequestDTO dto) {
-        var updated = service.update(id, dto);
-        return ResponseEntity.ok(service.toResponseDTO(updated));
+        return ResponseEntity.ok(service.toResponseDTO(service.update(id, dto)));
     }
 
     @DeleteMapping("/{id}")
@@ -59,8 +60,17 @@ public class MaterialPurchaseReturnController {
         return ResponseEntity.noContent().build();
     }
 
+    // Existing Purchase Order item template.
     @GetMapping("/template/{partyId}")
-    public ResponseEntity<List<MaterialPurchaseReturnItemDTO>> getTemplateByParty(@PathVariable Long partyId) {
+    public ResponseEntity<List<MaterialPurchaseReturnItemDTO>> getTemplateByParty(
+            @PathVariable Long partyId) {
         return ResponseEntity.ok(service.getTemplateByParty(partyId));
+    }
+
+    // Saved Purchase Entry received items for the selected party.
+    @GetMapping("/entry-template/{partyId}")
+    public ResponseEntity<List<PurchaseEntryReturnItemDTO>> getEntryTemplateByParty(
+            @PathVariable Long partyId) {
+        return ResponseEntity.ok(entryLookupService.findReceivedItemsByParty(partyId));
     }
 }

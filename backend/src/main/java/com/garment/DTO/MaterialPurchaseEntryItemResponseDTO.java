@@ -9,6 +9,8 @@ public class MaterialPurchaseEntryItemResponseDTO {
 
     private Long id;
     private String orderNo;
+    private String fabricationSerialNo;
+    private String fabricationName;
     private String shadeCode;
     private String shadeName;
     private Double roll;

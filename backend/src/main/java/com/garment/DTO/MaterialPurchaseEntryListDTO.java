@@ -15,6 +15,7 @@ public class MaterialPurchaseEntryListDTO {
     private String date;
     private String partyName;
     private String materialNames;
+    private String fabricationNames;
     private BigDecimal totalQuantity;
     private BigDecimal totalAmount;
 }

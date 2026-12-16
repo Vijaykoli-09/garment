@@ -11,6 +11,9 @@ public class MaterialPurchaseOrderItemResponseDTO {
     public Integer materialId;
     public String materialName;
 
+    public String fabricationSerialNo;
+    public String fabricationName;
+
     public String shadeCode;
     public String roll;
 

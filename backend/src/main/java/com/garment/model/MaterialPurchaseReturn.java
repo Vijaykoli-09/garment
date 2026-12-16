@@ -6,6 +6,7 @@ import java.util.List;
 
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -33,12 +34,15 @@ public class MaterialPurchaseReturn {
     private Long id;
 
     private LocalDate date;
-
     private String challanNo;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "party_id")
-    private Party party; // ✅ added (frontend sends partyId and list shows partyName)
+    private Party party;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "received_party_id")
+    private Party receivedParty;
 
     @OneToMany(
             mappedBy = "materialPurchaseReturn",

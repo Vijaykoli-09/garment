@@ -87,6 +87,7 @@ const normalizeFabricName = (value: unknown): string =>
 const FabricStockReport: React.FC = () => {
   const [documents, setDocuments] = useState<InwardDocument[]>([]);
   const [cuttings, setCuttings] = useState<any[]>([]);
+  const [otherDispatches, setOtherDispatches] = useState<any[]>([]);
   const [fabrications, setFabrications] = useState<Fabrication[]>([]);
   const [asOn, setAsOn] = useState(today());
   const [fabricSearch, setFabricSearch] = useState("");
@@ -111,11 +112,14 @@ const FabricStockReport: React.FC = () => {
   const loadInwards = async () => {
     try {
       setLoading(true);
-      const [response, cuttingResponse] = await Promise.all([
-        api.get("/finishing-inwards"), api.get("/cutting-entries")
+      const [response, cuttingResponse, dispatchResponse] = await Promise.all([
+        api.get("/finishing-inwards"),
+        api.get("/cutting-entries"),
+        api.get("/other-dispatch-challan"),
       ]);
       setDocuments(Array.isArray(response.data) ? response.data : []);
       setCuttings(Array.isArray(cuttingResponse.data) ? cuttingResponse.data : []);
+      setOtherDispatches(Array.isArray(dispatchResponse.data) ? dispatchResponse.data : []);
       setShowingResults(true);
     } catch (error) {
       console.error("Fabric stock load error:", error);
@@ -245,7 +249,8 @@ const FabricStockReport: React.FC = () => {
     });
     cuttings.filter((entry) => !asOn || inputDate(entry.date) <= asOn).forEach((entry) => {
       (entry.stockRows || []).forEach((row: any) => {
-        const fabricName = availableFabrics.find((name) => normalizeFabricName(name) === normalizeFabricName(row.itemName));
+        const cuttingFabric = row.itemName || row.fabricName || row.fabric || "";
+        const fabricName = availableFabrics.find((name) => normalizeFabricName(name) === normalizeFabricName(cuttingFabric));
         if (!fabricName) return;
         const key = `${fabricName.toLocaleLowerCase()}|||${String(row.shade || "").trim().toLocaleLowerCase()}`;
         const current = map.get(key);
@@ -255,6 +260,27 @@ const FabricStockReport: React.FC = () => {
         }
       });
     });
+
+    // Other Dispatch Challan KHO is stock-out. It is included in total KHO
+    // and deducted from Remaining Stock. API reflects create, edit and delete.
+    otherDispatches
+      .filter((challan) => !asOn || inputDate(challan.date) <= asOn)
+      .forEach((challan) => {
+        (Array.isArray(challan.rows) ? challan.rows : []).forEach((dispatchRow: any) => {
+          const dispatchFabric = dispatchRow.fabricationName || dispatchRow.fabricName || "";
+          const fabricName = availableFabrics.find(
+            (name) => normalizeFabricName(name) === normalizeFabricName(dispatchFabric),
+          );
+          const shade = String(dispatchRow.shade || "").trim();
+          if (!fabricName || !shade) return;
+          if (selectedFabrics.length && !selectedFabrics.some((name) => normalizeFabricName(name) === normalizeFabricName(fabricName))) return;
+          if (selectedShades.length && !selectedShades.includes(shade)) return;
+          const key = `${fabricName.toLocaleLowerCase()}|||${shade.toLocaleLowerCase()}`;
+          const current = map.get(key);
+          if (current) current.kho += toNum(dispatchRow.kho);
+        });
+      });
+
     map.forEach((row) => {
       row.remainingStock = row.receivedWeight - row.consumption - row.kho;
       row.averageRate = row.rateWeight > 0
@@ -265,7 +291,7 @@ const FabricStockReport: React.FC = () => {
       a.fabricName.localeCompare(b.fabricName, undefined, { sensitivity: "base" }) ||
       a.shade.localeCompare(b.shade, undefined, { sensitivity: "base" })
     );
-  }, [normalizedDocs, availableFabrics, selectedFabrics, selectedShades, cuttings, asOn]);
+  }, [normalizedDocs, availableFabrics, selectedFabrics, selectedShades, cuttings, otherDispatches, asOn]);
 
   const totals = useMemo(
     () =>

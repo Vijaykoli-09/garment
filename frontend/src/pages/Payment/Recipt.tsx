@@ -57,14 +57,72 @@ const escapeHtml = (s: any) =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
 
-const fmtDDMMYYYY = (iso: string) => {
-  if (!iso) return "-";
-  const d = new Date(iso);
+// Display dates consistently as DD-MM-YYYY. Parse date-only values locally to
+// avoid timezone shifts (for example, an ISO date rendering as the previous day).
+const fmtDDMMYYYY = (value: string | null | undefined) => {
+  if (!value) return "-";
+  const raw = String(value).trim();
+  const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  let d: Date;
+  if (dateOnly) {
+    d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+  } else {
+    d = new Date(raw);
+  }
   if (isNaN(d.getTime())) return "-";
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const yyyy = d.getFullYear();
+  const yyyy = String(d.getFullYear());
   return `${dd}-${mm}-${yyyy}`;
+};
+
+// Parse supported API date formats without timezone shifting date-only values.
+const receiptDateTime = (value: unknown): number => {
+  if (value == null || value === "") return -Infinity;
+  const raw = String(value).trim();
+
+  // ISO date/time or date-only: YYYY-MM-DD[...]
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const time = new Date(
+      Number(iso[1]),
+      Number(iso[2]) - 1,
+      Number(iso[3]),
+    ).getTime();
+    return Number.isFinite(time) ? time : -Infinity;
+  }
+
+  // Also accept DD-MM-YYYY, DD/MM/YYYY, DD-MM-YY and DD/MM/YY.
+  const local = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  if (local) {
+    const day = Number(local[1]);
+    const month = Number(local[2]) - 1;
+    let year = Number(local[3]);
+    if (year < 100) year += year >= 70 ? 1900 : 2000;
+    const time = new Date(year, month, day).getTime();
+    return Number.isFinite(time) ? time : -Infinity;
+  }
+
+  const parsed = new Date(raw).getTime();
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+};
+
+// Sort by the transaction's To/entry date first, then From date, then ID.
+// ID is only a tie-breaker; it must not override the actual receipt date.
+const receiptNewestFirst = <T extends {
+  id?: number | string;
+  date?: string | null;
+  receiptDate?: string | null;
+}>(a: T, b: T) => {
+  const aDate = receiptDateTime(a.date) !== -Infinity
+    ? receiptDateTime(a.date)
+    : receiptDateTime(a.receiptDate);
+  const bDate = receiptDateTime(b.date) !== -Infinity
+    ? receiptDateTime(b.date)
+    : receiptDateTime(b.receiptDate);
+
+  if (aDate !== bDate) return bDate - aDate;
+  return Number(b.id || 0) - Number(a.id || 0);
 };
 
 const fmtMoney2 = (n: number) =>
@@ -429,13 +487,31 @@ const saveLastPaymentThrough = (value: string) => {
   } catch {}
 };
 
+// Remember the last successfully saved Receipt To selection for the next entry.
+const RECEIPT_TO_STORAGE_KEY = "lastReceiptTo";
+const getLastReceiptTo = (): ReceiptToType => {
+  try {
+    const value = localStorage.getItem(RECEIPT_TO_STORAGE_KEY) || "";
+    return (["Party", "Employee", "Broker", "Other"].includes(value) ? value : "") as ReceiptToType;
+  } catch {
+    return "";
+  }
+};
+const saveLastReceiptTo = (value: ReceiptToType) => {
+  const v = String(value || "").trim();
+  if (!v) return;
+  try {
+    localStorage.setItem(RECEIPT_TO_STORAGE_KEY, v);
+  } catch {}
+};
+
 const PaymentReceiptForm: React.FC = () => {
   const navigate = useNavigate();
   const today = new Date().toISOString().split("T")[0];
 
   const [formData, setFormData] = useState<FormData>({
     entryType: "",
-    receiptTo: "" as ReceiptToType,
+    receiptTo: getLastReceiptTo(),
     receiptDate: today,
     processName: "",
     name: "",
@@ -507,7 +583,14 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
           content: ReceiptListItem[];
           totalPages: number;
         }>("/recipt/paged", {
-          params: { page: listPage, size: 20, search: searchText.trim() },
+          // Spring Pageable sorting is applied before pagination so newest entries
+          // appear first across every page, not just within the current page.
+          params: {
+            page: listPage,
+            size: 20,
+            search: searchText.trim(),
+            sort: "date,desc",
+          },
         });
         if (!active) return;
         if (response.data.totalPages === 0 && listPage !== 0) {
@@ -519,7 +602,9 @@ const agentSearchRef = useRef<HTMLInputElement>(null);
           setListPage(response.data.totalPages - 1);
           return;
         }
-        setReceiptList(response.data.content);
+        setReceiptList(
+          [...(response.data.content || [])].sort(receiptNewestFirst),
+        );
         setListTotalPages(response.data.totalPages);
       } catch (error) {
         console.error("Could not load Receipt list:", error);
@@ -2038,11 +2123,13 @@ setSaving(true);
       if (editingId) await api.put(routesReceipt.update(editingId), payload);
       else await api.post(routesReceipt.create, payload);
 
-      // Remember the last Payment Through used for the next entry.
+      // Remember the last successfully saved Receipt To and Payment Through.
+      saveLastReceiptTo(formData.receiptTo);
       saveLastPaymentThrough(formData.paymentThrough);
 
       Swal.fire("Success", editingId ? "Receipt updated!" : "Receipt saved successfully!", "success");
       setEditingId(null);
+      setListRefresh((refresh) => refresh + 1);
       handleAddNew(false);
       await loadAll();
       emitLedgerChanged(); // ✅ triggers FIFO rebuild everywhere (AccountStatement, Pending Report, etc.)
@@ -2147,7 +2234,7 @@ setSaving(true);
   const handleAddNew = (showToast = true) => {
     setFormData({
       entryType: "",
-      receiptTo: "" as ReceiptToType,
+      receiptTo: getLastReceiptTo(),
       receiptDate: today,
       processName: "",
       name: "",
@@ -2600,7 +2687,10 @@ setSaving(true);
                   </tr>
                 </thead>
                 <tbody>
-                  {savedRecords.slice(-5).map((r, idx) => {
+                  {[...savedRecords]
+                    .sort(receiptNewestFirst)
+                    .slice(0, 5)
+                    .map((r, idx) => {
                     const name =
                       r.receiptTo === "Employee"
                         ? r.employeeName
@@ -2620,8 +2710,8 @@ setSaving(true);
                     return (
                       <tr key={r.id ?? idx}>
                         <td className="border p-2 text-center">{idx + 1}</td>
-                        <td className="border p-2">{r.receiptDate ? new Date(r.receiptDate).toLocaleDateString() : "-"}</td>
-                        <td className="border p-2">{r.date ? new Date(r.date).toLocaleDateString() : "-"}</td>
+                        <td className="border p-2">{fmtDDMMYYYY(r.receiptDate)}</td>
+                        <td className="border p-2">{fmtDDMMYYYY(r.date)}</td>
                         <td className="border p-2">{r.receiptTo}</td>
                         <td className="border p-2">{name || "-"}</td>
                         <td className="border p-2 text-right">{r.amount ?? "-"}</td>
@@ -2928,10 +3018,10 @@ setSaving(true);
                       <tr key={rowKey}>
                         <td className="border p-2 text-center">{listPage * 20 + i + 1}</td>
                         <td className="border p-2">
-                          {d.receiptDate ? new Date(d.receiptDate).toLocaleDateString() : "-"}
+                          {fmtDDMMYYYY(d.receiptDate)}
                         </td>
                         <td className="border p-2">
-                          {d.date ? new Date(d.date).toLocaleDateString() : "-"}
+                          {fmtDDMMYYYY(d.date)}
                         </td>
                         <td className="border p-2">{d.receiptTo}</td>
                         <td className="border p-2">{name || "-"}</td>

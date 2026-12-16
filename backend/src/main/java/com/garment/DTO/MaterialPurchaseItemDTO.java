@@ -14,4 +14,5 @@ public class MaterialPurchaseItemDTO {
     private Double rate;
     private Double amount;
     private String orderNo;
+    private String fabricationSerialNo;
 }

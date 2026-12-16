@@ -7,6 +7,7 @@ public class KnittingMaterialReturnRowDTO {
     private Long id; // optional for existing row
     private Long materialId;
     private String shadeCode;
+    private String yarnName;
     private String rolls;
     private Integer wtPerBox;
     private Double weight;

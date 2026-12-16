@@ -48,6 +48,11 @@ public class MaterialPurchaseEntryItem {
     @Column(name = "order_no")
     private String orderNo;
 
+    // Optional linked fabrication record
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "fabrication_serial_no", referencedColumnName = "serial_no")
+    private Fabrication fabrication;
+
     private BigDecimal roll = BigDecimal.ZERO;
 
     @Column(name = "wt_per_box")

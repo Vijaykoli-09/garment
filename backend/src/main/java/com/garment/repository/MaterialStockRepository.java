@@ -14,9 +14,13 @@ import com.garment.model.MaterialStock;
 @Repository
 public interface MaterialStockRepository extends JpaRepository<MaterialStock, Long> {
 
-    Optional<MaterialStock> findByMaterial_IdAndShade_ShadeCode(Long materialId, String shadeCode);
+	Optional<MaterialStock> findByMaterial_IdAndShade_ShadeCode(Long materialId, String shadeCode);
 
-    @Query(value = """
+	// Current cumulative stock rows. transaction_date is set when a row is first
+	// created, so filtering this snapshot by report dates can incorrectly return zero.
+	List<MaterialStock> findByMaterial_IdIn(List<Long> itemIds);
+
+	@Query(value = """
     SELECT ms.*
     FROM material_stock ms
     JOIN material m ON m.id = ms.material_id
@@ -25,19 +29,19 @@ public interface MaterialStockRepository extends JpaRepository<MaterialStock, Lo
       AND ms.transaction_date >= :fromDate
       AND ms.transaction_date < :toDateExcl
 """, nativeQuery = true)
-    List<MaterialStock> findByGroupItemAndDateRange(
-            @Param("groupIds") List<Long> groupIds,
-            @Param("itemIds")  List<Long> itemIds,
-            @Param("fromDate") LocalDate fromDate,
-            @Param("toDateExcl") LocalDate toDateExcl
-    );
+	List<MaterialStock> findByGroupItemAndDateRange(
+			@Param("groupIds") List<Long> groupIds,
+			@Param("itemIds")  List<Long> itemIds,
+			@Param("fromDate") LocalDate fromDate,
+			@Param("toDateExcl") LocalDate toDateExcl
+	);
 
 
 
 
 
-    // ✅ Aggregated Stock Report (Sum values across date range)
-    @Query("""
+	// ✅ Aggregated Stock Report (Sum values across date range)
+	@Query("""
     	    SELECT 
     	        ms.material.id AS materialId,
     	        ms.shade.shadeCode AS shadeCode,
@@ -52,12 +56,12 @@ public interface MaterialStockRepository extends JpaRepository<MaterialStock, Lo
     	      AND (:toDate IS NULL OR ms.transactionDate <= :toDate)
     	    GROUP BY ms.material.id, ms.shade.shadeCode
     	""")
-    	List<Object[]> getAggregatedStockReport(
-    	        @Param("groupIds") List<Long> groupIds,
-    	        @Param("itemIds") List<Long> itemIds,
-    	        @Param("fromDate") LocalDate fromDate,
-    	        @Param("toDate") LocalDate toDate
-    	);
+	List<Object[]> getAggregatedStockReport(
+			@Param("groupIds") List<Long> groupIds,
+			@Param("itemIds") List<Long> itemIds,
+			@Param("fromDate") LocalDate fromDate,
+			@Param("toDate") LocalDate toDate
+	);
 
 
 

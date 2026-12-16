@@ -1,16 +1,28 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Dashboard from "../Dashboard";
 import Swal from "sweetalert2";
 import api from "../../api/axiosInstance";
 
+interface Party {
+  id: number;
+  partyName: string;
+}
+
 interface RowData {
   id: number;
+  sourceType: "ORDER" | "ENTRY" | "MANUAL";
   orderNo: string;
-  materialId?: number;   // ✅ add this line
-  itemName: string;
+  materialGroupId: string;
+  materialGroupName: string;
+  materialId: number | null;
+  materialName: string;
+  fabricationSerialNo: string;
+  fabricName: string;
   unit: string;
-  shadeCode?: string;
-  shadeName?: string;
+  shadeCode: string;
+  shadeName: string;
+  receivedRolls: string;
+  receivedWeight: string;
   returnRolls: string;
   returnQuantity: string;
   returnWeight: string;
@@ -18,416 +30,730 @@ interface RowData {
   amount: string;
 }
 
+const emptyRow = (id: number): RowData => ({
+  id,
+  sourceType: "MANUAL",
+  orderNo: "",
+  materialGroupId: "",
+  materialGroupName: "",
+  materialId: null,
+  materialName: "",
+  fabricationSerialNo: "",
+  fabricName: "",
+  unit: "",
+  shadeCode: "",
+  shadeName: "",
+  receivedRolls: "",
+  receivedWeight: "",
+  returnRolls: "",
+  returnQuantity: "",
+  returnWeight: "",
+  rate: "",
+  amount: "",
+});
+
+const asText = (value: unknown): string =>
+  value === null || value === undefined ? "" : String(value);
 
 const PurchaseReturn: React.FC = () => {
-  const [rows, setRows] = useState<RowData[]>([]);
+  const [rows, setRows] = useState<RowData[]>([emptyRow(1)]);
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
-  const [parties, setParties] = useState<any[]>([]);
+  const [parties, setParties] = useState<Party[]>([]);
   const [partyId, setPartyId] = useState("");
+  const [receivedPartyId, setReceivedPartyId] = useState("");
   const [date, setDate] = useState("");
   const [challanNo, setChallanNo] = useState("");
-  const [returns, setReturns] = useState<any[]>([]);
-  const [filteredReturns, setFilteredReturns] = useState<any[]>([]);
-  const [searchTerm, setSearchTerm] = useState("");
   const [selectedReturnId, setSelectedReturnId] = useState<number | null>(null);
+  const [returns, setReturns] = useState<any[]>([]);
   const [showReturnList, setShowReturnList] = useState(false);
-  const [, setLoading] = useState(false);
-  
+  const [searchTerm, setSearchTerm] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [materialGroups, setMaterialGroups] = useState<any[]>([]);
+  const [materials, setMaterials] = useState<any[]>([]);
+  const [fabrications, setFabrications] = useState<any[]>([]);
 
-  // Fetch party list
+  // Load dropdown/master data once. The /party endpoint is used for the complete party list.
   useEffect(() => {
-    const fetchParties = async () => {
-      try {
-        const res = await api.get("/party/category/Purchase");
-        setParties(res.data);
-      } catch (err) {
-        console.error("Party fetch error:", err);
-        Swal.fire("Error", "Failed to load parties", "error");
+    let active = true;
+
+    const loadMasterData = async () => {
+      const [partyResult, groupResult, materialResult, fabricationResult] =
+        await Promise.allSettled([
+          api.get("/party/all"),
+          api.get("/material-groups"),
+          api.get("/materials"),
+          api.get("/fabrication"),
+        ]);
+
+      if (!active) return;
+
+      if (partyResult.status === "fulfilled") {
+        const partyData = Array.isArray(partyResult.value.data)
+          ? partyResult.value.data
+          : partyResult.value.data?.content || [];
+        setParties(partyData);
+      } else {
+        // Existing project endpoint fallback. This may return Purchase-category parties only.
+        try {
+          const fallbackPartyResult = await api.get("/party/category/Purchase");
+          if (active) {
+            setParties(
+              Array.isArray(fallbackPartyResult.data)
+                ? fallbackPartyResult.data
+                : []
+            );
+          }
+        } catch (partyError) {
+          console.error("Party fetch error:", partyError);
+          if (active) Swal.fire("Error", "Failed to load party list.", "error");
+        }
+      }
+
+      if (groupResult.status === "fulfilled") {
+        setMaterialGroups(
+          Array.isArray(groupResult.value.data) ? groupResult.value.data : []
+        );
+      }
+      if (materialResult.status === "fulfilled") {
+        setMaterials(
+          Array.isArray(materialResult.value.data) ? materialResult.value.data : []
+        );
+      }
+      if (fabricationResult.status === "fulfilled") {
+        setFabrications(
+          Array.isArray(fabricationResult.value.data)
+            ? fabricationResult.value.data
+            : []
+        );
       }
     };
-    fetchParties();
+
+    loadMasterData();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // 🔹 When party is selected, fetch template items from backend
-const handlePartyChange = async (partyId: string) => {
-  setPartyId(partyId);
-  if (!partyId) return;
+  const getMaterialDetails = useCallback(
+    (item: any) => {
+      const materialId = Number(
+        item.materialId ?? item.material?.id ?? item.item?.id ?? 0
+      );
+      const material =
+        materials.find((m: any) => Number(m.id) === materialId) ||
+        item.material ||
+        item.item ||
+        {};
 
-  try {
-    const res = await api.get(`/purchase/return-item/template/${partyId}`);
-    if (res.data && Array.isArray(res.data)) {
-      setRows(
-  res.data.map((item: any, index: number) => ({
-    id: index + 1,
-    orderNo: item.orderNo || "",
-    materialId: item.materialId || null, // ✅ ADD THIS
-    itemName: item.materialName || "",
-    unit: item.unit || "",
-    shadeCode: item.shadeCode || "",
-    shadeName: item.shadeName || "",
-    returnRolls: item.returnRolls?.toString() || "",
-    returnQuantity: item.quantity?.toString() || "",
-    returnWeight: item.returnWeight?.toString() || "",
-    rate: item.rate?.toString() || "",
-    amount: item.amount?.toString() || "",
-  }))
-);
+      const groupId = asText(
+        item.materialGroupId ??
+          item.materialGroup?.id ??
+          material.materialGroupId ??
+          material.materialGroup?.id
+      );
 
-    } else {
-      Swal.fire("Info", "No purchase order items found for this party", "info");
-      setRows([]);
-    }
-  } catch (err) {
-    console.error("Error fetching template by party:", err);
-    Swal.fire("Error", "Failed to load purchase items for party", "error");
-  }
-};
+      const group =
+        materialGroups.find((g: any) => asText(g.id) === groupId) ||
+        item.materialGroup ||
+        material.materialGroup ||
+        {};
 
-  // Add empty row
-  const addRow = useCallback(() => {
-    setRows((prev) => [
-      ...prev,
-      {
-        id: prev.length + 1,
-        orderNo: "",
-        itemName: "",
-        unit: "",
-        shadeName: "",
+      const fabricationSerialNo = asText(
+        item.fabricationSerialNo ??
+          item.fabrication?.serialNo ??
+          item.fabricationSerialNumber
+      );
+
+      const fabrication =
+        fabrications.find(
+          (f: any) => asText(f.serialNo) === fabricationSerialNo
+        ) ||
+        item.fabrication ||
+        {};
+
+      return {
+        materialId: materialId || null,
+        materialGroupId: groupId,
+        materialGroupName: asText(
+          item.materialGroupName ?? group.groupName ?? group.name
+        ),
+        materialName: asText(
+          item.materialName ?? material.materialName ?? item.itemName
+        ),
+        fabricationSerialNo,
+        fabricName: asText(
+          item.fabricName ?? item.fabricationName ?? fabrication.fabricName
+        ),
+        unit: asText(item.unit ?? material.materialUnit),
+      };
+    },
+    [materials, materialGroups, fabrications]
+  );
+
+  const mapTemplateItem = useCallback(
+    (item: any, index: number, sourceType: "ORDER" | "ENTRY"): RowData => {
+      const material = getMaterialDetails(item);
+      const receivedRolls = asText(
+        item.receivedRolls ?? item.roll ?? item.returnRolls
+      );
+      const receivedWeight = asText(
+        item.receivedWeight ?? item.wtPerBox ?? item.returnWeight
+      );
+
+      return {
+        ...emptyRow(index + 1),
+        sourceType,
+        orderNo: asText(item.orderNo),
+        ...material,
+        shadeCode: asText(item.shadeCode ?? item.shade?.shadeCode),
+        shadeName: asText(item.shadeName ?? item.shade?.shadeName),
+        receivedRolls,
+        receivedWeight,
         returnRolls: "",
         returnQuantity: "",
         returnWeight: "",
-        rate: "",
+        rate: asText(item.rate),
         amount: "",
-      },
-    ]);
-  }, []);
+      };
+    },
+    [getMaterialDetails]
+  );
 
-  useEffect(() => {
-    if (rows.length === 0) addRow();
-  }, [addRow, rows.length]);
+  // Party selection loads both Purchase Order items and Purchase Entry received items.
+  const handlePartyChange = async (nextPartyId: string) => {
+    setPartyId(nextPartyId);
+    setSelectedReturnId(null);
+    setSelectedRows([]);
 
-  // Handle input change + auto amount calc
-  const handleChange = (id: number, field: keyof RowData, value: string) => {
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.id === id) {
-          const updated = { ...r, [field]: value };
-          if (field === "returnQuantity" || field === "rate") {
-            const qty = parseFloat(updated.returnQuantity) || 0;
-            const rate = parseFloat(updated.rate) || 0;
-            updated.amount = (qty * rate).toFixed(2);
-          }
-          return updated;
+    if (!nextPartyId) {
+      setRows([emptyRow(1)]);
+      return;
+    }
+
+    setLoadingItems(true);
+    try {
+      const [orderResult, entryResult] = await Promise.allSettled([
+        api.get(`/material-purchase/return-item/template/${nextPartyId}`),
+       api.get(`/material-purchase/return-item/entry-template/${nextPartyId}`)
+      ]);
+
+      const orderItems =
+        orderResult.status === "fulfilled" && Array.isArray(orderResult.value.data)
+          ? orderResult.value.data
+          : [];
+
+      const entryItems =
+        entryResult.status === "fulfilled" && Array.isArray(entryResult.value.data)
+          ? entryResult.value.data
+          : [];
+
+      const combinedRows = [
+        ...orderItems.map((item: any, index: number) =>
+          mapTemplateItem(item, index, "ORDER")
+        ),
+        ...entryItems.map((item: any, index: number) =>
+          mapTemplateItem(item, orderItems.length + index, "ENTRY")
+        ),
+      ];
+
+      setRows(combinedRows.length ? combinedRows : [emptyRow(1)]);
+
+      if (!combinedRows.length) {
+        Swal.fire(
+          "Info",
+          "Selected party ke liye Purchase Order ya Purchase Entry data nahi mila.",
+          "info"
+        );
+      }
+
+      if (orderResult.status === "rejected" && entryResult.status === "rejected") {
+        console.error("Both purchase data requests failed:", {
+          orderError: orderResult.reason,
+          entryError: entryResult.reason,
+        });
+        Swal.fire(
+          "Error",
+          "Purchase Order aur Purchase Entry dono ka data load nahi ho saka. API routes check karein.",
+          "error"
+        );
+      }
+    } catch (error) {
+      console.error("Purchase Return item load error:", error);
+      Swal.fire("Error", "Failed to load purchase data for this party.", "error");
+    } finally {
+      setLoadingItems(false);
+    }
+  };
+
+  const handleAddRow = () => {
+    setRows((previous) => [...previous, emptyRow(previous.length + 1)]);
+  };
+
+  const handleChange = (
+    id: number,
+    field: keyof RowData,
+    value: string
+  ) => {
+    setRows((previous) =>
+      previous.map((row) => {
+        if (row.id !== id) return row;
+
+        const updated = { ...row, [field]: value };
+
+        if (field === "returnQuantity" || field === "rate") {
+          const quantity = Number.parseFloat(updated.returnQuantity) || 0;
+          const rate = Number.parseFloat(updated.rate) || 0;
+          updated.amount = (quantity * rate).toFixed(2);
         }
-        return r;
+
+        return updated;
       })
     );
   };
 
-  // Checkbox select
   const handleSelectRow = (id: number, checked: boolean) => {
-    setSelectedRows((prev) =>
-      checked ? [...prev, id] : prev.filter((rowId) => rowId !== id)
+    setSelectedRows((previous) =>
+      checked
+        ? [...previous, id]
+        : previous.filter((rowId) => rowId !== id)
     );
   };
 
-  // Selected row data
-  // const getSelectedData = () => rows.filter((r) => selectedRows.includes(r.id));
-
-  // Build payload for Save/Update
-const buildPayload = () => ({
-  date,
-  challanNo,
-  partyId: partyId ? parseInt(partyId) : null,
-  items: rows.map((r) => ({
-    orderNo: r.orderNo,
-    materialId: r.materialId ?? null,
-    materialName: r.itemName,
-    shadeCode: r.shadeCode || "",
-    shadeName: r.shadeName || "",
-    unit: r.unit,
-    returnRolls: r.returnRolls,
-    quantity: parseFloat(r.returnQuantity) || 0,
-    rate: parseFloat(r.rate) || 0,
-    amount: parseFloat(r.amount) || 0,
-  })),
-});
-
-
-
+  const buildPayload = () => ({
+    date: date || null,
+    challanNo,
+    partyId: partyId ? Number(partyId) : null,
+    receivedPartyId: receivedPartyId ? Number(receivedPartyId) : null,
+    items: rows
+      .filter(
+        (row) =>
+          row.materialId ||
+          row.materialName ||
+          row.fabricationSerialNo ||
+          row.orderNo
+      )
+      .map((row) => ({
+        orderNo: row.orderNo,
+        materialId: row.materialId,
+        materialName: row.materialName,
+        materialGroupId: row.materialGroupId
+          ? Number(row.materialGroupId)
+          : null,
+        materialGroupName: row.materialGroupName,
+        fabricationSerialNo: row.fabricationSerialNo,
+        fabricName: row.fabricName,
+        shadeCode: row.shadeCode,
+        shadeName: row.shadeName,
+        unit: row.unit,
+        returnRolls: row.returnRolls,
+        quantity: Number.parseFloat(row.returnQuantity) || 0,
+        returnWeight: Number.parseFloat(row.returnWeight) || 0,
+        rate: Number.parseFloat(row.rate) || 0,
+        amount: Number.parseFloat(row.amount) || 0,
+      })),
+  });
 
   const handleSubmit = async () => {
-  if (!partyId) return Swal.fire("Validation Error", "Please select a Party.", "warning");
-  if (rows.length === 0) return Swal.fire("No Selection", "Please add at least one item.", "warning");
+    if (!date) {
+      Swal.fire("Validation Error", "Please select a date.", "warning");
+      return;
+    }
+    if (!partyId) {
+      Swal.fire("Validation Error", "Please select Party Name.", "warning");
+      return;
+    }
+    if (!receivedPartyId) {
+      Swal.fire("Validation Error", "Please select Received Party.", "warning");
+      return;
+    }
 
-  try {
-    setLoading(true);
     const payload = buildPayload();
-    await (selectedReturnId
-      ? api.put(`/purchase/return-item/${selectedReturnId}`, payload)
-      : api.post("/purchase/return-item", payload));
+    if (!payload.items.length) {
+      Swal.fire("No Items", "Please add at least one item.", "warning");
+      return;
+    }
 
-    Swal.fire({
-      icon: "success",
-      title: selectedReturnId ? "Updated!" : "Saved!",
-      text: `Purchase Return ${selectedReturnId ? "updated" : "saved"} successfully.`,
-      timer: 2000,
-      showConfirmButton: false,
-    });
+    try {
+      setLoading(true);
+      await (selectedReturnId
+        ? api.put(`/material-purchase/return-item/${selectedReturnId}`, payload)
+        : api.post("/material-purchase/return-item", payload));
 
+      await Swal.fire({
+        icon: "success",
+        title: selectedReturnId ? "Updated!" : "Saved!",
+        text: `Material Purchase Return ${
+          selectedReturnId ? "updated" : "saved"
+        } successfully.`,
+        timer: 1800,
+        showConfirmButton: false,
+      });
+
+      resetForm();
+      if (showReturnList) await fetchReturns();
+    } catch (error: any) {
+      console.error("Purchase Return save error:", error);
+      Swal.fire(
+        "Error",
+        error?.response?.data?.message || "Operation failed.",
+        "error"
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resetForm = () => {
     setSelectedReturnId(null);
     setPartyId("");
-    setChallanNo("");
+    setReceivedPartyId("");
     setDate("");
-    setRows([]);
+    setChallanNo("");
+    setRows([emptyRow(1)]);
     setSelectedRows([]);
+  };
+
+  const fetchReturns = async () => {
+    try {
+      const response = await api.get("/material-purchase/return-item");
+      const data = Array.isArray(response.data) ? response.data : [];
+      setReturns(data);
+      setShowReturnList(true);
+    } catch (error) {
+      console.error("Return list error:", error);
+      Swal.fire("Error", "Failed to fetch return list.", "error");
+    }
+  };
+
+  const handleEditReturn = (record: any) => {
     setShowReturnList(false);
+    setSelectedReturnId(record.id);
+    setDate(asText(record.date));
+    setChallanNo(asText(record.challanNo));
+    setPartyId(asText(record.partyId));
+    setReceivedPartyId(asText(record.receivedPartyId));
 
-  } catch (err: any) {
-    console.error(err);
-    Swal.fire({ icon: "error", title: "Error", text: err.response?.data?.message || "Operation failed." });
-  } finally {
-    setLoading(false);
-  }
-};
+    const mapped = (record.items || []).map((item: any, index: number) => {
+      const material = getMaterialDetails(item);
+      return {
+        ...emptyRow(index + 1),
+        sourceType: "MANUAL" as const,
+        orderNo: asText(item.orderNo),
+        ...material,
+        shadeCode: asText(item.shadeCode),
+        shadeName: asText(item.shadeName),
+        receivedRolls: asText(item.receivedRolls),
+        receivedWeight: asText(item.receivedWeight),
+        returnRolls: asText(item.returnRolls),
+        returnQuantity: asText(item.quantity),
+        returnWeight: asText(item.returnWeight),
+        rate: asText(item.rate),
+        amount: asText(item.amount),
+      };
+    });
 
+    setRows(mapped.length ? mapped : [emptyRow(1)]);
+    setSelectedRows([]);
+  };
 
-  // Delete
-  const handleDelete = async () => {
-    if (!selectedReturnId)
-      return Swal.fire("No record selected", "Please select a record first", "warning");
+  const handleDelete = async (id?: number) => {
+    const returnId = id ?? selectedReturnId;
+    if (!returnId) {
+      Swal.fire("No Record Selected", "Please select a return record.", "warning");
+      return;
+    }
 
-    const confirm = await Swal.fire({
+    const confirmation = await Swal.fire({
       title: "Delete this Return?",
       text: "This action cannot be undone.",
       icon: "warning",
       showCancelButton: true,
       confirmButtonText: "Yes, delete it!",
     });
-    if (confirm.isConfirmed) {
-      try {
-        await api.delete(`/purchase/return-item/${selectedReturnId}`);
-        Swal.fire("Deleted!", "Purchase Return deleted successfully", "success");
-        fetchReturns();
-        setShowReturnList(false);
-      } catch (err) {
-        console.error("Delete error:", err);
-        Swal.fire("Error", "Failed to delete return", "error");
-      }
-    }
-  };
 
-  // Fetch Return List
-  const fetchReturns = async () => {
+    if (!confirmation.isConfirmed) return;
+
     try {
-      const res = await api.get("/purchase/return-item");
-      setReturns(res.data);
-      setFilteredReturns(res.data);
-      setShowReturnList(true);
-    } catch (err) {
-      console.error("Fetch error:", err);
-      Swal.fire("Error", "Failed to fetch returns", "error");
+      await api.delete(`/material-purchase/return-item/${returnId}`);
+      setReturns((previous) => previous.filter((item) => item.id !== returnId));
+      if (selectedReturnId === returnId) resetForm();
+      Swal.fire("Deleted!", "Purchase Return deleted successfully.", "success");
+    } catch (error) {
+      console.error("Return delete error:", error);
+      Swal.fire("Error", "Failed to delete return.", "error");
     }
   };
 
-  // Edit handler to populate form
-const handleEditReturn = (ret: any) => {
-  setShowReturnList(false);
-  setSelectedReturnId(ret.id);
-  setDate(ret.date || "");
-  setChallanNo(ret.challanNo || "");
+  const filteredReturns = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    if (!term) return returns;
 
-  const foundParty = parties.find((p) => p.id === ret.partyId);
-  setPartyId(foundParty ? foundParty.id.toString() : "");
-
-  setRows(
-    (ret.items || []).map((i: any, idx: number) => ({
-      orderNo: i.orderNo || "",
-      itemName: i.itemName || "",
-      unit: i.unit || "",
-      shadeCode: i.shadeCode || "",
-      shadeName: i.shadeName || "",
-      returnRolls: i.returnRolls?.toString() || "",
-      returnQuantity: i.quantity?.toString() || "",
-      returnWeight: i.returnWeight?.toString() || "",
-      rate: i.rate?.toString() || "",
-      amount: i.amount?.toString() || "",
-      materialId: i.materialId || null,
-    }))
-  );
-};
-
-
-  // Search filter
-  useEffect(() => {
-    if (searchTerm.trim() === "") setFilteredReturns(returns);
-    else {
-      const term = searchTerm.toLowerCase();
-      setFilteredReturns(
-        returns.filter((r) => {
-          const challan = r.challanNo?.toLowerCase() || "";
-          const dateStr = r.date?.toLowerCase() || "";
-          const party = r.partyName?.toLowerCase() || "";
-          return challan.includes(term) || dateStr.includes(term) || party.includes(term);
-        })
+    return returns.filter((record) => {
+      const partyName = asText(record.partyName).toLowerCase();
+      const challan = asText(record.challanNo).toLowerCase();
+      const recordDate = asText(record.date).toLowerCase();
+      return (
+        partyName.includes(term) ||
+        challan.includes(term) ||
+        recordDate.includes(term)
       );
-    }
-  }, [searchTerm, returns]);
+    });
+  }, [returns, searchTerm]);
 
-  
+  const totals = useMemo(
+    () => ({
+      rolls: rows.reduce(
+        (sum, row) => sum + (Number.parseFloat(row.returnRolls) || 0),
+        0
+      ),
+      weight: rows.reduce(
+        (sum, row) => sum + (Number.parseFloat(row.returnWeight) || 0),
+        0
+      ),
+      amount: rows.reduce(
+        (sum, row) => sum + (Number.parseFloat(row.amount) || 0),
+        0
+      ),
+    }),
+    [rows]
+  );
 
   return (
     <Dashboard>
-      <div className="bg-gray-100 p-6 min-h-screen">
-        <div className="bg-white shadow-md p-6 rounded-lg">
-          <h2 className="mb-4 font-bold text-2xl text-center"> Material Purchase Return</h2>
+      <div className="min-h-screen bg-gray-100 p-4 md:p-6">
+        <div className="rounded-lg bg-white p-4 shadow-md md:p-6">
+          <h2 className="mb-6 text-center text-2xl font-bold">
+            Material Purchase Return
+          </h2>
 
-          {/* Header */}
-          <div className="gap-4 grid grid-cols-4 mb-6">
+          <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
             <div>
-              <label className="block font-semibold">Dated</label>
+              <label className="mb-1 block font-semibold">Dated</label>
               <input
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
-                className="p-2 border rounded w-full"
+                onChange={(event) => setDate(event.target.value)}
+                className="w-full rounded border p-2"
               />
             </div>
+
             <div>
-              <label className="block font-semibold">Party Name</label>
+              <label className="mb-1 block font-semibold">Party Name</label>
               <select
-  value={partyId}
-  onChange={(e) => handlePartyChange(e.target.value)}
-  className="p-2 border rounded w-full"
->
+                value={partyId}
+                onChange={(event) => handlePartyChange(event.target.value)}
+                className="w-full rounded border p-2"
+              >
                 <option value="">Select Party</option>
-                {parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.partyName}
+                {parties.map((party) => (
+                  <option key={party.id} value={party.id}>
+                    {party.partyName}
                   </option>
                 ))}
               </select>
             </div>
+
             <div>
-              <label className="block font-semibold">Challan No.</label>
+              <label className="mb-1 block font-semibold">Received Party</label>
+              <select
+                value={receivedPartyId}
+                onChange={(event) => setReceivedPartyId(event.target.value)}
+                className="w-full rounded border p-2"
+              >
+                <option value="">Select Received Party</option>
+                {parties.map((party) => (
+                  <option key={party.id} value={party.id}>
+                    {party.partyName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold">Challan No.</label>
               <input
                 type="text"
                 value={challanNo}
-                onChange={(e) => setChallanNo(e.target.value)}
-                className="p-2 border rounded w-full"
+                onChange={(event) => setChallanNo(event.target.value)}
+                className="w-full rounded border p-2"
+                placeholder="Enter Challan No."
               />
             </div>
           </div>
 
-          {/* Table */}
+          {loadingItems && (
+            <div className="mb-3 text-sm font-medium text-blue-600">
+              Loading Purchase Order and Purchase Entry items...
+            </div>
+          )}
+
           <div className="overflow-x-auto">
-            <table className="border border-gray-400 w-full text-sm">
+            <table className="w-full min-w-[1500px] border border-gray-300 text-sm">
               <thead className="bg-gray-200">
                 <tr>
-                  <th className="p-2 border text-center">Select</th>
-                  <th className="p-2 border">S No</th>
-                  <th className="p-2 border">Order No</th>
-                  <th className="p-2 border">Item Name</th>
-                  <th className="p-2 border">Unit</th>
-                  <th className="p-2 border">Shade Name</th>
-                  <th className="p-2 border">Return Rolls/Box</th>
-                  <th className="p-2 border">Quantity</th>
-                  <th className="p-2 border">Weight</th>
-                  <th className="p-2 border">Rate</th>
-                  <th className="p-2 border">Amount</th>
+                  <th className="border p-2">Select</th>
+                  <th className="border p-2">S No</th>
+                  <th className="border p-2">Order No</th>
+                  <th className="border p-2">Material Group</th>
+                  <th className="border p-2">Material Item</th>
+                  <th className="border p-2">Fabric Name</th>
+                  <th className="border p-2">Unit</th>
+                  <th className="border p-2">Shade Name</th>
+                  <th className="border p-2">Received Rolls/Box</th>
+                  <th className="border p-2">Received Weight</th>
+                  <th className="border p-2">Return Rolls/Box</th>
+                  <th className="border p-2">Quantity</th>
+                  <th className="border p-2">Weight</th>
+                  <th className="border p-2">Rate</th>
+                  <th className="border p-2">Amount</th>
                 </tr>
               </thead>
+
               <tbody>
                 {rows.map((row, index) => (
                   <tr key={row.id}>
-                    <td className="p-2 border text-center">
+                    <td className="border p-2 text-center">
                       <input
                         type="checkbox"
                         checked={selectedRows.includes(row.id)}
-                        onChange={(e) =>
-                          handleSelectRow(row.id, e.target.checked)
+                        onChange={(event) =>
+                          handleSelectRow(row.id, event.target.checked)
                         }
                       />
                     </td>
-                    <td className="p-2 border text-center">{index + 1}</td>
-                    <td className="p-1 border">
+                    <td className="border p-2 text-center">{index + 1}</td>
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.orderNo}
-                        onChange={(e) => handleChange(row.id, "orderNo", e.target.value)}
-                        className="p-1 border rounded w-full"
+                        onChange={(event) =>
+                          handleChange(row.id, "orderNo", event.target.value)
+                        }
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
-                        value={row.itemName}
-                        onChange={(e) => handleChange(row.id, "itemName", e.target.value)}
-                        className="p-1 border rounded w-full"
+                        value={row.materialGroupName}
+                        onChange={(event) =>
+                          handleChange(
+                            row.id,
+                            "materialGroupName",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
+                        value={row.materialName}
+                        onChange={(event) =>
+                          handleChange(
+                            row.id,
+                            "materialName",
+                            event.target.value
+                          )
+                        }
+                        className="w-full rounded border p-2"
+                      />
+                    </td>
+                    <td className="border p-1">
+                      <input
+                        value={row.fabricName}
+                        onChange={(event) =>
+                          handleChange(row.id, "fabricName", event.target.value)
+                        }
+                        className="w-full rounded border p-2"
+                      />
+                    </td>
+                    <td className="border p-1">
+                      <input
                         value={row.unit}
-                        onChange={(e) => handleChange(row.id, "unit", e.target.value)}
-                        className="p-1 border rounded w-full"
+                        onChange={(event) =>
+                          handleChange(row.id, "unit", event.target.value)
+                        }
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.shadeName}
-                        onChange={(e) =>
-                          handleChange(row.id, "shadeName", e.target.value)
+                        onChange={(event) =>
+                          handleChange(row.id, "shadeName", event.target.value)
                         }
-                        className="p-1 border rounded w-full"
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
+                        value={row.receivedRolls}
+                        readOnly
+                        className="w-full rounded border bg-gray-50 p-2"
+                      />
+                    </td>
+                    <td className="border p-1">
+                      <input
+                        value={row.receivedWeight}
+                        readOnly
+                        className="w-full rounded border bg-gray-50 p-2"
+                      />
+                    </td>
+                    <td className="border p-1">
+                      <input
                         value={row.returnRolls}
-                        onChange={(e) =>
-                          handleChange(row.id, "returnRolls", e.target.value)
+                        onChange={(event) =>
+                          handleChange(
+                            row.id,
+                            "returnRolls",
+                            event.target.value
+                          )
                         }
-                        className="p-1 border rounded w-full"
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.returnQuantity}
-                        onChange={(e) =>
-                          handleChange(row.id, "returnQuantity", e.target.value)
+                        onChange={(event) =>
+                          handleChange(
+                            row.id,
+                            "returnQuantity",
+                            event.target.value
+                          )
                         }
-                        className="p-1 border rounded w-full"
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.returnWeight}
-                        onChange={(e) =>
-                          handleChange(row.id, "returnWeight", e.target.value)
+                        onChange={(event) =>
+                          handleChange(
+                            row.id,
+                            "returnWeight",
+                            event.target.value
+                          )
                         }
-                        className="p-1 border rounded w-full"
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.rate}
-                        onChange={(e) => handleChange(row.id, "rate", e.target.value)}
-                        className="p-1 border rounded w-full"
+                        onChange={(event) =>
+                          handleChange(row.id, "rate", event.target.value)
+                        }
+                        className="w-full rounded border p-2"
                       />
                     </td>
-                    <td className="p-1 border">
+                    <td className="border p-1">
                       <input
-                        type="text"
                         value={row.amount}
-                        onChange={(e) => handleChange(row.id, "amount", e.target.value)}
-                        className="p-1 border rounded w-full"
+                        onChange={(event) =>
+                          handleChange(row.id, "amount", event.target.value)
+                        }
+                        className="w-full rounded border p-2"
                       />
                     </td>
                   </tr>
@@ -436,129 +762,149 @@ const handleEditReturn = (ret: any) => {
             </table>
           </div>
 
-          {/* Footer */}
-          <div className="flex justify-between mt-4">
-            <div>
-              <button onClick={addRow} className="bg-blue-500 mr-2 px-4 py-2 rounded text-white">Add</button>
-              <button onClick={handleSubmit} className="bg-green-500 mr-2 px-4 py-2 rounded text-white">Save</button>
-              {/* <button onClick={handleUpdate} className="bg-yellow-500 mr-2 px-4 py-2 rounded text-white">Update</button> */}
-              <button onClick={handleDelete} className="bg-red-500 mr-2 px-4 py-2 rounded text-white">Delete</button>
-              <button onClick={fetchReturns} className="bg-indigo-500 mr-2 px-4 py-2 rounded text-white">Return List</button>
+          <div className="mt-4 flex flex-col justify-between gap-4 md:flex-row">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleAddRow}
+                className="rounded bg-blue-500 px-5 py-2 text-white hover:bg-blue-600"
+              >
+                Add
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={loading || loadingItems}
+                className="rounded bg-green-600 px-5 py-2 text-white disabled:opacity-50"
+              >
+                {loading ? "Saving..." : selectedReturnId ? "Update" : "Save"}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete()}
+                className="rounded bg-red-500 px-5 py-2 text-white hover:bg-red-600"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={fetchReturns}
+                className="rounded bg-indigo-600 px-5 py-2 text-white hover:bg-indigo-700"
+              >
+                Return List
+              </button>
             </div>
+
             <div className="text-right">
-              <p>
-                Rolls:{" "}
-                {rows.reduce((sum, r) => sum + (parseFloat(r.returnRolls) || 0), 0)}
-              </p>
-              <p>
-                Weight:{" "}
-                {rows
-                  .reduce((sum, r) => sum + (parseFloat(r.returnWeight) || 0), 0)
-                  .toFixed(3)}
-              </p>
-              <p>
-                Amount:{" "}
-                {rows
-                  .reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0)
-                  .toFixed(2)}
-              </p>
+              <p>Rolls: {totals.rolls}</p>
+              <p>Weight: {totals.weight.toFixed(3)}</p>
+              <p>Amount: {totals.amount.toFixed(2)}</p>
             </div>
           </div>
-          {/* Return List Modal */}
-{showReturnList && (
-  <div className="z-50 fixed inset-0 flex justify-center items-center bg-black bg-opacity-50">
-    <div className="bg-white shadow-lg p-6 rounded-lg w-11/12 md:w-9/12 max-h-[90vh] overflow-y-auto">
-      <h2 className="mb-4 font-semibold text-blue-600 text-2xl text-center">
-        Purchase Return List
-      </h2>
 
-      <input
-        type="text"
-        placeholder="Search by Challan No, Party, or Date"
-        value={searchTerm}
-        onChange={(e) => setSearchTerm(e.target.value)}
-        className="mb-4 p-2 border rounded w-full"
-      />
+          {showReturnList && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3">
+              <div className="max-h-[90vh] w-full max-w-6xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <h3 className="text-xl font-semibold text-blue-700">
+                    Material Purchase Return List
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowReturnList(false)}
+                    className="rounded bg-gray-600 px-4 py-2 text-white"
+                  >
+                    Close
+                  </button>
+                </div>
 
-      <div className="overflow-x-auto">
-        <table className="border border-gray-300 min-w-full text-sm">
-          <thead className="bg-blue-100">
-            <tr>
-              <th className="p-2 border text-center">#</th>
-              <th className="p-2 border text-center">Date</th>
-              <th className="p-2 border text-center">Order No</th>
-              <th className="p-2 border text-center">Party</th>
-              <th className="p-2 border text-center">Items</th>
-              <th className="p-2 border text-center">Amount</th>
-              <th className="p-2 border text-center">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredReturns.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-3 text-gray-500 text-center">
-                  No Returns Found
-                </td>
-              </tr>
-            ) : (
-              filteredReturns.map((ret, idx) => (
-                <tr key={ret.id}>
-                  <td className="p-2 border text-center">{idx + 1}</td>
-                  <td className="p-2 border text-center">{ret.date}</td>
-                  <td className="p-2 border text-center">
-  {(ret.items || [])
-    .map((i: any) => i.orderNo)
-    .filter(Boolean)
-    .join(", ")}
-</td>
-                  <td className="p-2 border text-center">{ret.partyName}</td>
-                  <td className="p-2 border text-center">
-  {(ret.items || []).map((i: any) => i.itemName).join(", ")}
-</td>
+                <input
+                  type="text"
+                  placeholder="Search by Challan No, Party or Date"
+                  value={searchTerm}
+                  onChange={(event) => setSearchTerm(event.target.value)}
+                  className="mb-4 w-full rounded border p-2"
+                />
 
-                  <td className="p-2 border text-center">
-  {(ret.items || [])
-    .map((i: any) => i.amount)
-    .filter((a: null | undefined) => a !== undefined && a !== null)
-    .join(", ")}
-</td>
-
-
-                  <td className="p-2 border text-center">
-                    <button
-                      onClick={() => handleEditReturn(ret)}
-                      className="bg-green-500 mr-2 px-3 py-1 rounded text-white"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectedReturnId(ret.id);
-                        handleDelete();
-                      }}
-                      className="bg-red-500 px-3 py-1 rounded text-white"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="mt-6 text-center">
-        <button
-          onClick={() => setShowReturnList(false)}
-          className="bg-gray-600 hover:bg-gray-700 px-5 py-2 rounded text-white transition-all"
-        >
-          Close
-        </button>
-      </div>
-    </div>
-  </div>
-)}
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[850px] border text-sm">
+                    <thead className="bg-blue-100">
+                      <tr>
+                        <th className="border p-2">#</th>
+                        <th className="border p-2">Date</th>
+                        <th className="border p-2">Challan No.</th>
+                        <th className="border p-2">Party</th>
+                        <th className="border p-2">Order No.</th>
+                        <th className="border p-2">Items</th>
+                        <th className="border p-2">Amount</th>
+                        <th className="border p-2">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredReturns.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={8}
+                            className="border p-4 text-center text-gray-500"
+                          >
+                            No Returns Found
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredReturns.map((record, index) => (
+                          <tr key={record.id}>
+                            <td className="border p-2 text-center">
+                              {index + 1}
+                            </td>
+                            <td className="border p-2">{record.date}</td>
+                            <td className="border p-2">{record.challanNo}</td>
+                            <td className="border p-2">{record.partyName}</td>
+                            <td className="border p-2">
+                              {(record.items || [])
+                                .map((item: any) => item.orderNo)
+                                .filter(Boolean)
+                                .join(", ")}
+                            </td>
+                            <td className="border p-2">
+                              {(record.items || [])
+                                .map((item: any) => item.itemName || item.materialName)
+                                .filter(Boolean)
+                                .join(", ")}
+                            </td>
+                            <td className="border p-2 text-right">
+                              {(record.items || [])
+                                .reduce(
+                                  (sum: number, item: any) =>
+                                    sum + (Number(item.amount) || 0),
+                                  0
+                                )
+                                .toFixed(2)}
+                            </td>
+                            <td className="whitespace-nowrap border p-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleEditReturn(record)}
+                                className="mr-2 rounded bg-green-600 px-3 py-1 text-white"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(record.id)}
+                                className="rounded bg-red-600 px-3 py-1 text-white"
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </Dashboard>
@@ -566,5 +912,3 @@ const handleEditReturn = (ret: any) => {
 };
 
 export default PurchaseReturn;
-        
-

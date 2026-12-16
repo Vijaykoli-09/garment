@@ -6,6 +6,7 @@ import Swal from "sweetalert2";
 interface RowData {
   materialId: number | null;
   materialName: string;
+  yarnName: string;
   shadeCode: string;
   shadeName: string;
   rolls: string;
@@ -202,6 +203,7 @@ const KnittingMaterialReturn: React.FC = () => {
         type SummaryBucket = {
           materialId: number | null;
           materialName: string;
+          yarnName: string;
           shadeCode: string;
           shadeName: string;
           rolls: number;
@@ -217,6 +219,7 @@ const KnittingMaterialReturn: React.FC = () => {
 
           const materialName =
             item.material?.materialName ?? item.materialName ?? "";
+          const yarnName = item.yarnName ?? item.yarn?.yarnName ?? "";
 
           const shadeCode =
             item.shade?.shadeCode ?? item.shadeCode ?? "";
@@ -234,6 +237,7 @@ const KnittingMaterialReturn: React.FC = () => {
           const amount =
             Number(item.amount ?? (wtBox * rate)) || 0;
 
+          const yarnKey = yarnName.trim().toLowerCase();
           const materialKey =
             materialId !== null
               ? String(materialId)
@@ -249,6 +253,7 @@ const KnittingMaterialReturn: React.FC = () => {
           return {
             materialId,
             materialName,
+            yarnName,
             shadeCode,
             shadeName,
             unit,
@@ -256,7 +261,7 @@ const KnittingMaterialReturn: React.FC = () => {
             wtBox,
             weight,
             amount,
-            key: [materialKey, shadeKey, unitKey].join("||"),
+            key: [yarnKey, materialKey, shadeKey, unitKey].join("||"),
           };
         };
 
@@ -276,6 +281,7 @@ const KnittingMaterialReturn: React.FC = () => {
               map.set(v.key, {
                 materialId: v.materialId,
                 materialName: v.materialName,
+                yarnName: v.yarnName,
                 shadeCode: v.shadeCode,
                 shadeName: v.shadeName,
                 rolls: v.rolls,
@@ -326,6 +332,7 @@ const KnittingMaterialReturn: React.FC = () => {
           outstandingRows.push({
             materialId: outward.materialId,
             materialName: outward.materialName,
+            yarnName: outward.yarnName,
             shadeCode: outward.shadeCode,
             shadeName: outward.shadeName,
             rolls: Number.isInteger(rolls) ? String(rolls) : rolls.toFixed(2),
@@ -464,6 +471,7 @@ const KnittingMaterialReturn: React.FC = () => {
       {
         materialId: null,
         materialName: "",
+        yarnName: "",
         shadeCode: "",
         shadeName: "",
         rolls: "",
@@ -603,6 +611,7 @@ const KnittingMaterialReturn: React.FC = () => {
               return `
                 <tr>
                   <td>${i + 1}</td>
+                  <td>${r.yarnName || "-"}</td>
                   <td>${r.materialName || "-"}</td>
                   <td>${
                     r.shadeName ||
@@ -626,7 +635,7 @@ const KnittingMaterialReturn: React.FC = () => {
         : `
             <tr>
               <td
-                colspan="9"
+                colspan="10"
                 style="text-align:center;padding:10px;"
               >
                 No items
@@ -764,6 +773,7 @@ const KnittingMaterialReturn: React.FC = () => {
 
               <tr>
                 <th>#</th>
+                <th>Yarn</th>
                 <th>Material</th>
                 <th>Shade</th>
                 <th>Rolls</th>
@@ -1126,6 +1136,8 @@ const KnittingMaterialReturn: React.FC = () => {
                 i.materialName ??
                 "",
 
+              yarnName: i.yarnName ?? i.yarn?.yarnName ?? "",
+
               shadeCode:
                 i.shade?.shadeCode ??
                 i.shadeCode ??
@@ -1290,6 +1302,8 @@ const KnittingMaterialReturn: React.FC = () => {
 
               materialId:
                 r.materialId,
+
+              yarnName: r.yarnName || "",
 
               shadeCode:
                 r.shadeCode ||
@@ -1759,6 +1773,9 @@ const KnittingMaterialReturn: React.FC = () => {
                   <th className="border p-2">
                     Material
                   </th>
+                  <th className="border p-2">
+                    Yarn
+                  </th>
 
                   <th className="border p-2">
                     Shade
@@ -1841,6 +1858,9 @@ const KnittingMaterialReturn: React.FC = () => {
 
                         <td className="border p-1">
                           {row.materialName}
+                        </td>
+                        <td className="border p-1">
+                          {row.yarnName || "-"}
                         </td>
 
                         {/* SHADE */}
@@ -1956,7 +1976,7 @@ const KnittingMaterialReturn: React.FC = () => {
                   <tr>
 
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="text-center p-6 text-gray-500"
                     >
 
@@ -2103,6 +2123,9 @@ const KnittingMaterialReturn: React.FC = () => {
                         </th>
 
                         <th className="border p-2">
+                          Yarn
+                        </th>
+                        <th className="border p-2">
                           Items
                         </th>
 
@@ -2166,6 +2189,10 @@ const KnittingMaterialReturn: React.FC = () => {
                                   "-"}
                               </td>
 
+                              <td className="border p-2">
+                                {Array.from(new Set((r.items || []).map((item: any) => item.yarnName || item.yarn?.yarnName).filter(Boolean))).join(", ") || "-"}
+                              </td>
+
                               <td className="border p-2 text-center">
 
                                 {
@@ -2223,7 +2250,7 @@ const KnittingMaterialReturn: React.FC = () => {
                         <tr>
 
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             className="text-center p-5 text-gray-500"
                           >
                             No entries found.

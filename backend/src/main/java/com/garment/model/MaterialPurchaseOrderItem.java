@@ -34,6 +34,10 @@ public class MaterialPurchaseOrderItem {
     @JoinColumn(name = "material_id")
     private Material material;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "fabrication_serial_no")
+    private Fabrication fabrication;
+
     @Column(name = "shade_code", length = 50)
     private String shadeCode;
 
@@ -63,6 +67,9 @@ public class MaterialPurchaseOrderItem {
 
     public Material getMaterial() { return material; }
     public void setMaterial(Material material) { this.material = material; }
+
+    public Fabrication getFabrication() { return fabrication; }
+    public void setFabrication(Fabrication fabrication) { this.fabrication = fabrication; }
 
     public String getShadeCode() { return shadeCode; }
     public void setShadeCode(String shadeCode) { this.shadeCode = shadeCode; }

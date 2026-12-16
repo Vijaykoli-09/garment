@@ -414,6 +414,7 @@ const AccountStatement: React.FC = () => {
   const [showOpening, setShowOpening] = useState(true);
 
   const [pendingOnly, setPendingOnly] = useState(false);
+  const [brokerHistoryOnly, setBrokerHistoryOnly] = useState(false);
 
   type TxFilter =
   | "all"
@@ -2194,6 +2195,90 @@ const AccountStatement: React.FC = () => {
       .reduce((sum, p) => sum + toNum(p.amount), 0);
   }, [payments, selectedBroker, selectedParty, fromDate, toDate]);
 
+
+  // ---------- Direct Broker History (independent of parties' ledger) ----------
+  const brokerHistory = useMemo(() => {
+    if (!selectedBroker || selectedParty) {
+      return { rows: [] as Array<{ date: string; docNo: string; mode: string; type: string; debit: number; credit: number; discount: number; balance: number }>, opening: 0, receipts: 0, payments: 0, closing: 0 };
+    }
+
+    const fromT = toTime(fromDate);
+    const toT = endOfDayTime(toDate);
+    const openingMaster = getAgentOpeningSigned(selectedBroker);
+
+    const directEntries: Array<{ date: string; docNo: string; mode: string; type: "Payment" | "Receipt"; debit: number; credit: number; discount: number }> = [];
+
+    payments.forEach((p) => {
+      if (norm(p.paymentTo || "") !== "broker") return;
+      if (norm(p.brokerName || p.agentName || "") !== norm(selectedBroker)) return;
+      const date = p.paymentDate || p.date || "";
+      const time = toTime(date);
+      if (time === -Infinity || time > toT) return;
+      directEntries.push({
+        date,
+        docNo: `PAY-${p.id}`,
+        mode: buildPayRecMode(p.paymentThrough, p.processName),
+        type: "Payment",
+        debit: toNum(p.amount),
+        credit: 0,
+        discount: 0,
+      });
+    });
+
+    receipts.forEach((r) => {
+      if (norm(r.receiptTo || "") !== "broker") return;
+      if (norm(r.brokerName || r.agentName || "") !== norm(selectedBroker)) return;
+      const date = r.receiptDate || r.date || "";
+      const time = toTime(date);
+      if (time === -Infinity || time > toT) return;
+      directEntries.push({
+        date,
+        docNo: `REC-${r.id}`,
+        mode: buildPayRecMode(r.paymentThrough, r.processName),
+        type: "Receipt",
+        debit: 0,
+        credit: toNum(r.amount),
+        discount: toNum(r.discountAmount),
+      });
+    });
+
+    directEntries.sort((a, b) => {
+      const diff = toTime(a.date) - toTime(b.date);
+      if (diff !== 0) return diff;
+      return a.type.localeCompare(b.type);
+    });
+
+    // Opening includes broker master opening plus direct broker transactions before From Date.
+    let opening = openingMaster;
+    directEntries.forEach((entry) => {
+      if (toTime(entry.date) >= fromT) return;
+      opening += entry.debit - entry.credit - entry.discount;
+    });
+
+    let balance = opening;
+    let totalReceipts = 0;
+    let totalPayments = 0;
+    const rows = directEntries
+      .filter((entry) => {
+        const time = toTime(entry.date);
+        return time >= fromT && time <= toT;
+      })
+      .map((entry) => {
+        totalPayments += entry.debit;
+        totalReceipts += entry.credit + entry.discount;
+        balance += entry.debit - entry.credit - entry.discount;
+        return { ...entry, balance };
+      });
+
+    return {
+      rows,
+      opening,
+      receipts: totalReceipts,
+      payments: totalPayments,
+      closing: balance,
+    };
+  }, [selectedBroker, selectedParty, fromDate, toDate, payments, receipts, getAgentOpeningSigned]);
+
   // ---------- Pending Report (challan-wise) ----------
 
 
@@ -2266,6 +2351,47 @@ const AccountStatement: React.FC = () => {
   // ---------- Print Report (PDF via print) ----------
   const handlePrintReport = () => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    if (brokerHistoryOnly) {
+      if (!selectedBroker || selectedParty) return alert("Please select a Broker (not a Party) for Broker History.");
+      const historyRowsHtml = brokerHistory.rows.map((r, i) => `
+        <tr>
+          <td>${i + 1}</td>
+          <td>${fmtDateHeader(r.date)}</td>
+          <td>${r.docNo}</td>
+          <td>${r.mode || ""}</td>
+          <td>${r.type}</td>
+          <td style="text-align:right;">${fmtNumber(r.debit)}</td>
+          <td style="text-align:right;">${fmtNumber(r.credit)}</td>
+          <td style="text-align:right;">${fmtNumber(r.discount)}</td>
+          <td style="text-align:right;">${fmtNumber(r.balance)}</td>
+        </tr>`).join("");
+
+      const historyHtml = `<!doctype html><html><head><meta charset="utf-8"/><title>Broker History</title>
+      <style>body{font-family:Arial,sans-serif;margin:16px;color:#111}h2{text-align:center}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #444;padding:6px}th{background:#eee}.right{text-align:right}.summary{font-size:13px;margin:12px 0;line-height:1.8}</style>
+      </head><body>
+      <h2>Broker History</h2>
+      <div><b>Broker:</b> ${selectedBroker} &nbsp; <b>From:</b> ${fmtDateHeader(fromDate)} &nbsp; <b>To:</b> ${fmtDateHeader(toDate)}</div>
+      <div class="summary">
+        Opening Balance: <b>${fmtNumber(brokerHistory.opening)}</b><br/>
+        Total Receipt: <b>${fmtNumber(brokerHistory.receipts)}</b><br/>
+        Total Payment: <b>${fmtNumber(brokerHistory.payments)}</b><br/>
+        Closing Balance: <b>${fmtNumber(brokerHistory.closing)}</b>
+      </div>
+      <table><thead><tr><th>S No</th><th>Date</th><th>Doc No</th><th>Mode</th><th>Type</th><th>Debit / Payment</th><th>Credit / Receipt</th><th>Discount</th><th>Balance</th></tr></thead>
+      <tbody>${historyRowsHtml || '<tr><td colspan="9" style="text-align:center">No direct broker transactions found</td></tr>'}</tbody></table>
+      <script>window.onload=function(){window.focus();window.print();};</script></body></html>`;
+
+      const iframe = document.createElement("iframe");
+      iframe.style.position = "fixed"; iframe.style.right = "0"; iframe.style.bottom = "0";
+      iframe.style.width = "0"; iframe.style.height = "0"; iframe.style.border = "0"; iframe.style.visibility = "hidden";
+      document.body.appendChild(iframe);
+      const w = iframe.contentWindow;
+      if (!w) return alert("Unable to open print preview.");
+      w.document.open(); w.document.write(historyHtml); w.document.close();
+      return;
+    }
+
     if (!filteredRows.length) return alert("No transactions to print");
 
     // ✅ If Pending Only is enabled, print ONLY relevant pending columns
@@ -2607,7 +2733,7 @@ const AccountStatement: React.FC = () => {
               </label>
 
               <label className="inline-flex items-center text-sm">
-                <input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} className="mr-2" />
+                <input type="checkbox" checked={pendingOnly} onChange={(e) => { setPendingOnly(e.target.checked); if (e.target.checked) setBrokerHistoryOnly(false); }} className="mr-2" />
                 Pending Only (FIFO)
               </label>
             </div>
@@ -2655,16 +2781,14 @@ const AccountStatement: React.FC = () => {
                   </div>
 
                   <div className="text-xs text-gray-600 mt-1">
-                    Rows: {filteredRows.length} | Debit: {fmtNumber(totalDebitFiltered)} | Credit: {fmtNumber(totalCreditFilteredCash)} | Discount: {fmtNumber(totalDiscountFiltered)} | Total Credit:{" "}
-                    {fmtNumber(totalCreditFiltered)} | Net: {fmtNumber(netFiltered)}
-                    <span className="text-gray-500">
-                      {" "}
-                      | Pending Side: <b>{pendingSide}</b> | Pending (FIFO): <b>{fmtNumber(totalPendingFifo)}</b>
-                    </span>
-                    <span className="text-gray-400">
-                      {" "}
-                      (All: Dr {fmtNumber(totalDebitAll)} / Cr {fmtNumber(totalCreditAllCash)} / Disc {fmtNumber(totalDiscountAll)})
-                    </span>
+                    {brokerHistoryOnly ? (
+                      <>Opening: <b>{fmtNumber(brokerHistory.opening)}</b> | Receipt: <b>{fmtNumber(brokerHistory.receipts)}</b> | Payment: <b>{fmtNumber(brokerHistory.payments)}</b> | Closing: <b>{fmtNumber(brokerHistory.closing)}</b></>
+                    ) : (
+                      <>Rows: {filteredRows.length} | Debit: {fmtNumber(totalDebitFiltered)} | Credit: {fmtNumber(totalCreditFilteredCash)} | Discount: {fmtNumber(totalDiscountFiltered)} | Total Credit: {fmtNumber(totalCreditFiltered)} | Net: {fmtNumber(netFiltered)}
+                        <span className="text-gray-500">{" "}| Pending Side: <b>{pendingSide}</b> | Pending (FIFO): <b>{fmtNumber(totalPendingFifo)}</b></span>
+                        <span className="text-gray-400">{" "}(All: Dr {fmtNumber(totalDebitAll)} / Cr {fmtNumber(totalCreditAllCash)} / Disc {fmtNumber(totalDiscountAll)})</span>
+                      </>
+                    )}
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
@@ -2689,8 +2813,21 @@ const AccountStatement: React.FC = () => {
                     </select>
 
                     <label className="inline-flex items-center gap-2">
-                      <input type="checkbox" checked={pendingOnly} onChange={(e) => setPendingOnly(e.target.checked)} />
+                      <input type="checkbox" checked={pendingOnly} onChange={(e) => { setPendingOnly(e.target.checked); if (e.target.checked) setBrokerHistoryOnly(false); }} />
                       Pending Only
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 font-semibold text-blue-700">
+                      <input
+                        type="checkbox"
+                        checked={brokerHistoryOnly}
+                        disabled={!selectedBroker || !!selectedParty}
+                        onChange={(e) => {
+                          setBrokerHistoryOnly(e.target.checked);
+                          if (e.target.checked) setPendingOnly(false);
+                        }}
+                      />
+                      Broker History
                     </label>
 
                     <span className="text-gray-400">Purple = Partial bill/settlement</span>
@@ -2722,6 +2859,38 @@ const AccountStatement: React.FC = () => {
               </div>
 
               <div className="p-2 overflow-auto" style={{ height: fullScreen ? "calc(100vh - 72px)" : "78vh" }}>
+                {brokerHistoryOnly ? (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-4 gap-3 text-sm">
+                      <div className="border rounded p-3"><div className="text-gray-500">Opening Balance</div><strong>{fmtNumber(brokerHistory.opening)}</strong></div>
+                      <div className="border rounded p-3"><div className="text-gray-500">Total Receipt</div><strong className="text-green-700">{fmtNumber(brokerHistory.receipts)}</strong></div>
+                      <div className="border rounded p-3"><div className="text-gray-500">Total Payment</div><strong className="text-blue-700">{fmtNumber(brokerHistory.payments)}</strong></div>
+                      <div className="border rounded p-3"><div className="text-gray-500">Closing Balance</div><strong>{fmtNumber(brokerHistory.closing)}</strong></div>
+                    </div>
+                    <div className="min-w-max">
+                      <table className="w-full table-auto text-sm border-collapse">
+                        <thead className="bg-gray-50 sticky top-0"><tr>
+                          <th className="px-2 py-1 border">S No</th><th className="px-2 py-1 border">Date</th>
+                          <th className="px-2 py-1 border">Doc No</th><th className="px-2 py-1 border">Mode</th>
+                          <th className="px-2 py-1 border">Type</th><th className="px-2 py-1 border text-right">Payment</th>
+                          <th className="px-2 py-1 border text-right">Receipt</th><th className="px-2 py-1 border text-right">Discount</th>
+                          <th className="px-2 py-1 border text-right">Balance</th>
+                        </tr></thead>
+                        <tbody>
+                          {brokerHistory.rows.map((r, i) => <tr key={`${r.type}-${r.docNo}-${i}`}>
+                            <td className="px-2 py-1 border">{i + 1}</td><td className="px-2 py-1 border">{fmtDateHeader(r.date)}</td>
+                            <td className="px-2 py-1 border">{r.docNo}</td><td className="px-2 py-1 border">{r.mode}</td>
+                            <td className="px-2 py-1 border">{r.type}</td><td className="px-2 py-1 border text-right">{fmtNumber(r.debit)}</td>
+                            <td className="px-2 py-1 border text-right">{fmtNumber(r.credit)}</td><td className="px-2 py-1 border text-right">{fmtNumber(r.discount)}</td>
+                            <td className="px-2 py-1 border text-right">{fmtNumber(r.balance)}</td>
+                          </tr>)}
+                          {!brokerHistory.rows.length && <tr><td colSpan={9} className="p-4 text-center text-gray-500 border">No direct broker transactions found for this date range.</td></tr>}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                <>
                 {/* Main table (Pending Only Layout supported) */}
                 <div className="min-w-max">
                   <table className="w-full table-auto text-sm border-collapse">
@@ -2948,6 +3117,8 @@ const AccountStatement: React.FC = () => {
                       Partial Settlement
                     </span>
                   </div>
+                )}
+                </>
                 )}
               </div>
             </div>

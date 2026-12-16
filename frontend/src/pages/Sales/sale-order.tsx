@@ -498,6 +498,12 @@ const SaleOrder: React.FC = () => {
   const shadeSearchRef = useRef<HTMLInputElement | null>(null)
 
   const [showList, setShowList] = useState(false)
+  const [showPrintFilter, setShowPrintFilter] = useState(false)
+  const [printFields, setPrintFields] = useState({
+    box: false,
+    rate: false,
+    perBox: false,
+  })
   const [saleOrderList, setSaleOrderList] = useState<any[]>([])
   const [listSearch, setListSearch] = useState("")
   const [listPage, setListPage] = useState(0)
@@ -1059,10 +1065,8 @@ const SaleOrder: React.FC = () => {
     setShowPartyModal(false)
     void loadPartyMasters()
 
-    // Party select -> immediately open Art selection.
-    window.setTimeout(() => {
-      openArtModal()
-    }, 0)
+    // Do not open Art selection automatically after choosing a Party.
+    // The user can open the Art list using the "Click to Select Art" button.
   }
 
   const openArtModal = (rowId?: number) => {
@@ -1309,8 +1313,17 @@ const SaleOrder: React.FC = () => {
   }
 
   // ========== Print / PDF content ==========
-  const buildPrintContent = async (): Promise<{ style: string; bodyContent: string }> => {
+  const buildPrintContent = async (
+    selectedFields?: { box: boolean; rate: boolean; perBox: boolean },
+  ): Promise<{ style: string; bodyContent: string }> => {
     const index = await getPackingRateIndex()
+    const requestedFields = selectedFields || { box: false, rate: false, perBox: false }
+    const hasAnySelectedField =
+      requestedFields.box || requestedFields.rate || requestedFields.perBox
+    // If the user selects nothing, preserve the full print layout.
+    const visiblePrintFields = hasAnySelectedField
+      ? requestedFields
+      : { box: true, rate: true, perBox: true }
     const printableRows = rows.filter((r) => (r.artNo || "").trim() !== "")
 
     const grouped = new Map<string, SaleRow[]>()
@@ -1359,12 +1372,16 @@ const SaleOrder: React.FC = () => {
 
             const rowPetiNum = toNum(r.peti || "1") || 1
 
+            const fieldRows = [
+              ...(visiblePrintFields.box ? [{ key: "box", label: "Box" }] : []),
+              ...(visiblePrintFields.rate ? [{ key: "rate", label: "Rate" }] : []),
+              ...(visiblePrintFields.perBox ? [{ key: "perBox", label: "Per/Box" }] : []),
+            ]
+
             const labelCol = `
               <td class="inner-wrapper">
                 <table class="inner-grid inner-label">
-                  <tr><td>Box</td></tr>
-                  <tr><td>Rate</td></tr>
-                  <tr><td>Per/Box</td></tr>
+                  ${fieldRows.map((field) => `<tr><td>${field.label}</td></tr>`).join("")}
                 </table>
               </td>
             `
@@ -1381,14 +1398,21 @@ const SaleOrder: React.FC = () => {
 
                 const rtRaw = cleanNumStr(r.sizeRate[key] ?? "")
 
+                // Keep totals unchanged even when Per/Box is hidden from print.
                 groupTotalPcsFromPB += rowPetiNum * pbNum * qtyNum
+
+                const valueByField: Record<string, string> = {
+                  box: qtyRaw,
+                  rate: rtRaw,
+                  perBox: pbRaw,
+                }
 
                 return `
                   <td class="inner-wrapper">
                     <table class="inner-grid">
-                      <tr><td>${qtyRaw}</td></tr>
-                      <tr><td>${rtRaw}</td></tr>
-                      <tr><td>${pbRaw}</td></tr>
+                      ${fieldRows
+                        .map((field) => `<tr><td>${valueByField[field.key] ?? ""}</td></tr>`)
+                        .join("")}
                     </table>
                   </td>
                 `
@@ -1753,11 +1777,17 @@ const SaleOrder: React.FC = () => {
     return { style, bodyContent }
   }
 
-  const handlePrint = async () => {
+  const handlePrint = async (
+    selectedFields: { box: boolean; rate: boolean; perBox: boolean },
+  ) => {
     const printWindow = window.open("", "_blank")
-    if (!printWindow) return
+    if (!printWindow) {
+      Swal.fire("Popup blocked", "Please allow pop-ups to print the Sale Order.", "warning")
+      return
+    }
 
-    const { style, bodyContent } = await buildPrintContent()
+    try {
+    const { style, bodyContent } = await buildPrintContent(selectedFields)
 
     const html = `
       <html>
@@ -1776,6 +1806,11 @@ const SaleOrder: React.FC = () => {
     `
     printWindow.document.write(html)
     printWindow.document.close()
+    } catch (error) {
+      console.error("Sale Order print failed", error)
+      printWindow.close()
+      Swal.fire("Error", "Failed to prepare Sale Order for printing", "error")
+    }
   }
 
   // ================== PDF EXPORT ==================
@@ -2587,7 +2622,7 @@ const SaleOrder: React.FC = () => {
                 onClick={() => openArtModal()}
                 className="px-4 py-2 bg-indigo-500 text-white rounded hover:bg-indigo-600"
               >
-                Select Art
+                Click to Select Art
               </button>
               <button onClick={addRow} className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600">
                 Add Row
@@ -2619,7 +2654,10 @@ const SaleOrder: React.FC = () => {
                 View List
               </button>
               <button
-                onClick={handlePrint}
+                onClick={() => {
+                  setPrintFields({ box: false, rate: false, perBox: false })
+                  setShowPrintFilter(true)
+                }}
                 className="px-4 py-2 bg-gray-700 text-white rounded hover:bg-gray-800"
               >
                 Print
@@ -2645,6 +2683,73 @@ const SaleOrder: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Print Filter Modal */}
+      {showPrintFilter && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60]">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-md p-6">
+            <h3 className="text-xl font-bold text-center mb-2">Print Filter</h3>
+            <p className="text-sm text-gray-600 text-center mb-5">
+              Select which size details should appear in the print.
+              If you do not select anything, all details will be printed.
+            </p>
+
+            <div className="space-y-3 border rounded-lg p-4">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printFields.box}
+                  onChange={(e) =>
+                    setPrintFields((prev) => ({ ...prev, box: e.target.checked }))
+                  }
+                  className="w-4 h-4"
+                />
+                <span className="font-medium">Box</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printFields.rate}
+                  onChange={(e) =>
+                    setPrintFields((prev) => ({ ...prev, rate: e.target.checked }))
+                  }
+                  className="w-4 h-4"
+                />
+                <span className="font-medium">Rate</span>
+              </label>
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printFields.perBox}
+                  onChange={(e) =>
+                    setPrintFields((prev) => ({ ...prev, perBox: e.target.checked }))
+                  }
+                  className="w-4 h-4"
+                />
+                <span className="font-medium">Per/Box</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-3 mt-5">
+              <button
+                onClick={() => setShowPrintFilter(false)}
+                className="px-4 py-2 bg-gray-200 rounded hover:bg-gray-300"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  setShowPrintFilter(false)
+                  void handlePrint(printFields)
+                }}
+                className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+              >
+                Print Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Party Modal */}
       {showPartyModal && (

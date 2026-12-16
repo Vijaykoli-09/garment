@@ -1,11 +1,11 @@
-// package com.garment.service;
+ package com.garment.service;
 
-// import java.util.List;
+ import java.util.List;
 
-// import com.garment.DTO.MaterialPurchasePendingRequest;
-// import com.garment.DTO.MaterialPurchasePendingRowDTO;
+ import com.garment.DTO.MaterialPurchasePendingRequest;
+ import com.garment.DTO.MaterialPurchasePendingRowDTO;
 
-// public interface MaterialPurchasePendingService {
-//    List<Object[]> getMaterials();
-//    List<MaterialPurchasePendingRowDTO> getPending(MaterialPurchasePendingRequest req);
-// }
+ public interface MaterialPurchasePendingService {
+    List<Object[]> getMaterials();
+    List<MaterialPurchasePendingRowDTO> getPending(MaterialPurchasePendingRequest req);
+ }

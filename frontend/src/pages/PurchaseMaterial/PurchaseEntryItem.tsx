@@ -12,6 +12,7 @@ import Swal from "sweetalert2";
 interface RowData {
   id: number;
   orderNo: string;
+  fabricationSerialNo: string;
   // yarnName: string;
   materialGroupId?: string;
   materialId: string;
@@ -42,6 +43,11 @@ interface Shade {
   shadeName: string;
 }
 
+interface Fabrication {
+  serialNo: string;
+  fabricName: string;
+}
+
 // interface Yarn {
 //   serialNo: string;
 //   yarnName: string;
@@ -53,6 +59,7 @@ type MaterialPurchaseEntryListItem = {
   date: string;
   partyName: string | null;
   materialNames: string;
+  fabricationNames: string;
   totalQuantity: number;
   totalAmount: number;
 };
@@ -69,6 +76,7 @@ const PurchaseEntryItem: React.FC = () => {
   const [allParties, setAllParties] = useState<Party[]>([]);
   const [allMaterials, setAllMaterials] = useState<Material[]>([]);
   const [allShades, setAllShades] = useState<Shade[]>([]);
+  const [allFabrications, setAllFabrications] = useState<Fabrication[]>([]);
   const [allMaterialGroups, setAllMaterialGroups] = useState<any[]>([]);
   // const [allYarns, setAllYarns] = useState<Yarn[]>([]);
 
@@ -141,6 +149,7 @@ const PurchaseEntryItem: React.FC = () => {
       {
         id: prev.length + 1,
         orderNo: "",
+        fabricationSerialNo: "",
         // yarnName: "",
         materialGroupId: "",
         materialId: "",
@@ -168,18 +177,20 @@ const PurchaseEntryItem: React.FC = () => {
   useEffect(() => {
     const loadInitialData = async () => {
       try {
-        const [partyRes, matRes, shadeRes, groupRes] =
+        const [partyRes, matRes, shadeRes, groupRes, fabricationRes] =
           await Promise.all([
             api.get("/party/category/Purchase"),
             api.get(`/materials`),
             api.get("/shade/list"),
             api.get("/material-groups"),
+            api.get("/fabrication"),
             // api.get("/yarn/list"),
           ]);
         setAllParties(partyRes.data);
         setAllMaterials(matRes.data);
         setAllShades(shadeRes.data);
         setAllMaterialGroups(groupRes.data);
+        setAllFabrications(fabricationRes.data);
         // setAllYarns(yarnRes.data);
       } catch (err) {
         console.error(err);
@@ -268,6 +279,7 @@ const PurchaseEntryItem: React.FC = () => {
       rate: parseFloat(r.rate) || 0,
       amount: parseFloat(r.amount) || 0,
       orderNo: r.orderNo || "",
+      fabricationSerialNo: r.fabricationSerialNo || "",
       // yarnName: r.yarnName || "",
     })),
   });
@@ -279,6 +291,7 @@ const PurchaseEntryItem: React.FC = () => {
       const mappedRows = res.data.map((item: any, index: number) => ({
         id: index + 1,
         orderNo: item.orderNo || "",
+        fabricationSerialNo: item.fabricationSerialNo || item.fabrication?.serialNo || "",
         yarnName: item.yarnName || "",
         materialGroupId:
           item.materialGroupId?.toString() ||
@@ -447,6 +460,7 @@ const PurchaseEntryItem: React.FC = () => {
   //       rate: parseFloat(r.rate) || 0,
   //       amount: parseFloat(r.amount) || 0,
   //       orderNo: r.orderNo || "",
+   //   fabricationSerialNo: r.fabricationSerialNo || "",
   //       unit: r.unit || "",
   //     }));
 
@@ -494,6 +508,7 @@ const PurchaseEntryItem: React.FC = () => {
           return {
             id: i.id || idx + 1,
             orderNo: i.orderNo || "",
+            fabricationSerialNo: i.fabricationSerialNo || i.fabrication?.serialNo || "",
             // yarnName: i.yarnName || "",
             materialGroupId: mat.materialGroup?.id?.toString() || "",
             materialId: mat.id?.toString() || "",
@@ -597,6 +612,7 @@ const PurchaseEntryItem: React.FC = () => {
                   <th className="border p-2 text-center">#</th>
                   <th className="border p-2 text-center">Select Order</th>
                   <th className="border p-2 text-center">Order No</th>
+                  <th className="border p-2 text-center">Fabrication</th>
                   {/* <th className="border p-2 text-center">Yarn Name</th> */}
                   <th className="border p-2 text-center">Material Group</th>
                   <th className="border p-2 text-center">Material</th>
@@ -642,6 +658,23 @@ const PurchaseEntryItem: React.FC = () => {
                             readOnly
                             className="border p-1 rounded w-full bg-gray-100"
                           />
+                        </td>
+
+                        <td className="border p-1">
+                          <select
+                            value={row.fabricationSerialNo || ""}
+                            onChange={(e) =>
+                              handleInputChange(row.id, "fabricationSerialNo", e.target.value)
+                            }
+                            className="border p-1 rounded w-full"
+                          >
+                            <option value="">Select Fabrication</option>
+                            {allFabrications.map((fabrication) => (
+                              <option key={fabrication.serialNo} value={fabrication.serialNo}>
+                                {fabrication.fabricName}
+                              </option>
+                            ))}
+                          </select>
                         </td>
 
                         {/* <td className="border p-1">
@@ -847,6 +880,9 @@ const PurchaseEntryItem: React.FC = () => {
                           Material Name
                         </th>
                         <th className="border p-2 text-center">
+                          Fabrication Name
+                        </th>
+                        <th className="border p-2 text-center">
                           Quantity
                         </th>
                         <th className="border p-2 text-center">Amount</th>
@@ -869,6 +905,9 @@ const PurchaseEntryItem: React.FC = () => {
                           <td className="border p-2 text-center">{entry.date}</td>
                           <td className="border p-2 text-center">
                             {entry.materialNames || "-"}
+                          </td>
+                          <td className="border p-2 text-center">
+                            {entry.fabricationNames || "-"}
                           </td>
                           <td className="border p-2 text-center">
                             {entry.totalQuantity || 0}
@@ -895,7 +934,7 @@ const PurchaseEntryItem: React.FC = () => {
                       {listLoading ? (
                         <tr>
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             className="text-center py-3 text-gray-500"
                           >
                             Loading Material Purchase Entry entries...
@@ -903,13 +942,13 @@ const PurchaseEntryItem: React.FC = () => {
                         </tr>
                       ) : listError ? (
                         <tr>
-                          <td colSpan={8} className="text-center py-3 text-red-600">
+                          <td colSpan={9} className="text-center py-3 text-red-600">
                             {listError}
                           </td>
                         </tr>
                       ) : entries.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="text-center py-3 text-gray-500">
+                          <td colSpan={9} className="text-center py-3 text-gray-500">
                             No Entries Found
                           </td>
                         </tr>

@@ -461,13 +461,31 @@ const saveLastPaymentThrough = (value: string) => {
   } catch {}
 };
 
+// Remember the last successfully saved Payment To selection for the next entry.
+const PAYMENT_TO_STORAGE_KEY = "lastPaymentTo";
+const getLastPaymentTo = (): PaymentToType => {
+  try {
+    const value = localStorage.getItem(PAYMENT_TO_STORAGE_KEY) || "";
+    return (["Party", "Employee", "Other"].includes(value) ? value : "") as PaymentToType;
+  } catch {
+    return "";
+  }
+};
+const saveLastPaymentTo = (value: PaymentToType) => {
+  const v = String(value || "").trim();
+  if (!v) return;
+  try {
+    localStorage.setItem(PAYMENT_TO_STORAGE_KEY, v);
+  } catch {}
+};
+
 const PaymentForm: React.FC = () => {
   const navigate = useNavigate();
   const today = new Date().toISOString().split("T")[0];
     
 
    const [formData, setFormData] = useState<FormDataState>({
-    paymentTo: "",
+    paymentTo: getLastPaymentTo(),
     paymentDate: today,
     processName: "",
     partyName: "",
@@ -2139,7 +2157,8 @@ setSaving(true);
       Swal.fire("Success", "Payment saved successfully!", "success");
     }
 
-    // Remember the last Payment Through used for the next entry.
+    // Remember the last successfully saved Payment To and Payment Through.
+    saveLastPaymentTo(formData.paymentTo);
     saveLastPaymentThrough(formData.paymentThrough);
 
     // ✅ refresh local + notify all ledger screens (AccountStatement, etc.)
@@ -2284,7 +2303,7 @@ setSaving(true);
  const handleAddNew = (showToast = true) => {
   setSelectedEmployee(null);
   setFormData({
-    paymentTo: "",
+    paymentTo: getLastPaymentTo(),
     paymentDate: today,
     processName: "",
     partyName: "",

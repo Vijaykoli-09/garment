@@ -83,6 +83,15 @@ type DyeingOutwardLotDetail = {
   receivedWeight?: string | number | null;
 };
 
+const normalizeLotFabricPart = (value: unknown): string =>
+  String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+
+const getLotFabricIdentity = (lotNo: unknown, fabricName: unknown): string => {
+  const lot = normalizeLotFabricPart(lotNo);
+  const fabric = normalizeLotFabricPart(fabricName);
+  return lot && fabric ? `LOT-FABRIC::${lot}::${fabric}` : "";
+};
+
 const DyeingOutward: React.FC = () => {
   const [rows, setRows] = useState<DyeingRow[]>([]);
 
@@ -377,61 +386,80 @@ const DyeingOutward: React.FC = () => {
     return Number(totalRate.toFixed(2));
   };
 
-  const loadKnittingLots = async () => {
+  const loadKnittingLots = async (excludeId: number | null = editingId) => {
     try {
-      const [knittingResponse, issuedSourceResponse] = await Promise.all([
+      // Read the saved Dyeing Outward rows directly. This avoids relying on a
+      // separate issued-source-keys endpoint that may be stale or unavailable.
+      const [knittingResponse, dyeingOutwardResponse] = await Promise.all([
         api.get("/knitting/list"),
-        api.get<string[]>("/dyeing-outward/issued-source-keys", {
-          params: editingId == null ? {} : { excludeId: editingId },
-        }),
+        api.get("/dyeing-outward"),
       ]);
+
       const data = Array.isArray(knittingResponse.data) ? knittingResponse.data : [];
-      const usedSources = new Set(
-        (Array.isArray(issuedSourceResponse.data) ? issuedSourceResponse.data : [])
-          .map((sourceKey) => String(sourceKey || "").trim())
-          .filter(Boolean)
-      );
+      const savedOutwards = Array.isArray(dyeingOutwardResponse.data)
+        ? dyeingOutwardResponse.data
+        : [];
+      const usedSources = new Set<string>();
+
+      savedOutwards.forEach((document: any) => {
+        // While editing, the current challan is excluded so its own rows remain
+        // available in the picker. After Save/Update, call loadKnittingLots(null)
+        // so the newly saved/updated rows are hidden immediately.
+        if (excludeId != null && Number(document.id) === Number(excludeId)) return;
+
+        (Array.isArray(document.rows) ? document.rows : []).forEach((savedRow: any) => {
+          const sourceKey = String(savedRow.sourceKey || "").trim();
+          if (sourceKey) usedSources.add(sourceKey);
+
+          const identity = getLotFabricIdentity(
+            savedRow.lotNo || savedRow.fabricLotNo,
+            savedRow.fabricName || savedRow.fabricationName || savedRow.fabric
+          );
+          if (identity) usedSources.add(identity);
+        });
+      });
+
       setIssuedSourceKeys(usedSources);
       const lots: KnittingLot[] = [];
 
-        data.forEach((knitting: any) => {
-          const knittingInwardId = knitting.id;
+      data.forEach((knitting: any) => {
+        const knittingInwardId = knitting.id;
 
-          if (Array.isArray(knitting.rows)) {
-            knitting.rows.forEach((row: any) => {
-              const knittingRowId = row.id;
-              const key =
-                knittingRowId != null
-                  ? `${knittingInwardId}-${knittingRowId}`
-                  : `lot-${String(row.fabricLotNo || "").trim().toUpperCase()}-${String(row.fabrication?.serialNo || row.item || row.fabricationName || "").trim().toUpperCase()}`;
+        if (Array.isArray(knitting.rows)) {
+          knitting.rows.forEach((row: any) => {
+            const knittingRowId = row.id;
+            const fabricationSerialNo = row.fabrication?.serialNo || row.item || "";
+            const key = knittingRowId != null
+              ? `${knittingInwardId}-${knittingRowId}`
+              : `lot-${normalizeLotFabricPart(row.fabricLotNo)}-${normalizeLotFabricPart(
+                  row.fabrication?.serialNo || row.item || row.fabricationName
+                )}`;
 
-              const fabricationSerialNo = row.fabrication?.serialNo || row.item || "";
-              const calculatedYarnRate = calculateYarnRate(String(fabricationSerialNo));
-              const fallbackYarnRate = Number(row.yarnRate) || 0;
-              const yarnRateFinal = calculatedYarnRate || fallbackYarnRate;
+            const calculatedYarnRate = calculateYarnRate(String(fabricationSerialNo));
+            const fallbackYarnRate = Number(row.yarnRate) || 0;
 
-              lots.push({
-                key,
-                fabricLotNo: row.fabricLotNo || "",
-                fabrication: row.fabrication?.fabricName || row.fabricationName || "",
-                fabricationSerialNo: String(fabricationSerialNo || ""),
-                rolls: row.rolls || 0,
-                weight: row.weight || 0,
-                knittingRate: row.knittingRate || 0,
-                yarnRate: yarnRateFinal,
-                shortage: row.shortage ?? 0,
-                percentage: row.percentage ?? 0,
-                knittingInwardId,
-                knittingRowId,
-              });
+            lots.push({
+              key,
+              fabricLotNo: row.fabricLotNo || "",
+              fabrication: row.fabrication?.fabricName || row.fabricName || row.fabricationName || "",
+              fabricationSerialNo: String(fabricationSerialNo || ""),
+              rolls: row.rolls || 0,
+              weight: row.weight || 0,
+              knittingRate: row.knittingRate || 0,
+              yarnRate: calculatedYarnRate || fallbackYarnRate,
+              shortage: row.shortage ?? 0,
+              percentage: row.percentage ?? 0,
+              knittingInwardId,
+              knittingRowId,
             });
-          }
-        });
+          });
+        }
+      });
 
       setKnittingLotList(lots);
     } catch (error) {
-      console.error("Error loading knitting lots / issued lots:", error);
-      Swal.fire("Error", "Failed to load lot numbers or issued-lot status", "error");
+      console.error("Error loading knitting lots / saved Dyeing Outward rows:", error);
+      Swal.fire("Error", "Failed to refresh available knitting lots", "error");
     }
   };
 
@@ -551,6 +579,8 @@ const DyeingOutward: React.FC = () => {
     const s = new Set<string>();
     rows.forEach((r) => {
       if (r.sourceKey) s.add(r.sourceKey);
+      const identity = getLotFabricIdentity(r.lotNo, r.fabricName);
+      if (identity) s.add(identity);
     });
     return s;
   }, [rows]);
@@ -563,7 +593,9 @@ const DyeingOutward: React.FC = () => {
     return filteredKnittingLots
       .filter((l) => !removedLotKeys.has(l.key))
       .filter((l) => !usedKeys.has(l.key))
+      .filter((l) => !usedKeys.has(getLotFabricIdentity(l.fabricLotNo, l.fabrication)))
       .filter((l) => !issuedSourceKeys.has(l.key))
+      .filter((l) => !issuedSourceKeys.has(getLotFabricIdentity(l.fabricLotNo, l.fabrication)))
       .filter((l) => !q || (l.fabricLotNo || "").toLowerCase().includes(q));
   }, [filteredKnittingLots, lotSearchText, usedKeys, issuedSourceKeys, removedLotKeys]);
 
@@ -662,7 +694,7 @@ const DyeingOutward: React.FC = () => {
 
       setEditingId(null);
       await generateChallanNo();
-      await loadKnittingLots();
+      await loadKnittingLots(null);
     } catch (err: any) {
       console.error("Save Error:", err);
       await Swal.fire("Error", err.response?.data?.message || "Failed to save record", "error");

@@ -1097,20 +1097,30 @@ const handleIssueTo = async () => {
   try {
     const response = await api.get("/dyeing-outward");
     const outwardRecords = Array.isArray(response.data) ? response.data : [];
-    const candidateLots = new Set(issueRows.map((r) => r.fabricLotNo.toUpperCase()).filter(Boolean));
+    // A lot number may be reused for a different fabrication. Duplicate checks
+    // must therefore use the composite identity: Lot Number + Fabrication Name.
+    const makeIssueKey = (lotValue: unknown, fabricValue: unknown) =>
+      `${String(lotValue || "").trim().toUpperCase()}::${String(fabricValue || "").trim().replace(/\s+/g, " ").toUpperCase()}`;
+    const candidateKeys = new Set(
+      issueRows
+        .map((r) => makeIssueKey(r.fabricLotNo, r.fabricationName))
+        .filter((key) => !key.startsWith("::"))
+    );
     const alreadyIssued = new Set<string>();
 
     outwardRecords.forEach((record: any) => {
       (Array.isArray(record.rows) ? record.rows : []).forEach((row: any) => {
-        const lot = String(row.lotNo || row.fabricLotNo || "").trim().toUpperCase();
-        if (candidateLots.has(lot)) alreadyIssued.add(lot);
+        const lot = row.lotNo || row.fabricLotNo;
+        const fabric = row.fabricName || row.fabricationName || row.fabrication?.fabricName || "";
+        const key = makeIssueKey(lot, fabric);
+        if (candidateKeys.has(key)) alreadyIssued.add(`${String(lot || "").trim()} — ${String(fabric || "").trim()}`);
       });
     });
 
     if (alreadyIssued.size > 0) {
       const confirm = await Swal.fire({
-        title: "Lot Already Issued",
-        html: `These lot number(s) were issued to Dyeing Outward before:<br/><b>${Array.from(alreadyIssued).join(", ")}</b><br/><br/>Do you want to issue them again?`,
+        title: "Fabric Lot Already Issued",
+        html: `These Lot Number + Fabrication combinations were issued to Dyeing Outward before:<br/><b>${Array.from(alreadyIssued).join("<br/>")}</b><br/><br/>Do you want to issue them again?`,
         icon: "warning",
         showCancelButton: true,
         confirmButtonText: "Yes, Issue Again",
@@ -1231,9 +1241,13 @@ const handleIssueTo = async () => {
                             handleFabricLotChange(r.id, e.target.value)
                           }
                           onBlur={() => normalizeFabricLotOnBlur(r.id)}
-                          className="border p-1 rounded w-full bg-white border-gray-300"
+                          className={`border p-1 rounded w-full bg-white ${
+                            r.fabricLotNo.trim() && rows.filter((item) => item.id !== r.id && item.fabricLotNo.trim().toUpperCase() === r.fabricLotNo.trim().toUpperCase()).length > 0
+                              ? "border-red-500 bg-red-100 text-red-800 font-semibold"
+                              : "border-gray-300"
+                          }`}
                           placeholder="Fabric Lot No"
-                          title="Auto-generated; prefix/number edit kar sakte ho."
+                          title={rows.filter((item) => item.id !== r.id && item.fabricLotNo.trim().toUpperCase() === r.fabricLotNo.trim().toUpperCase()).length > 0 ? "Duplicate lot number in this challan" : "Auto-generated; prefix/number edit kar sakte ho."}
                         />
                       </td>
 

@@ -194,8 +194,9 @@ const MaterialStockReport: React.FC = () => {
       .filter((x) => x.label);
   }, [allGroups]);
 
+  // If no group is selected, all material items can be selected directly.
   const itemsBySelectedGroups = useMemo(() => {
-    if (!selectedGroups.size) return [];
+    if (!selectedGroups.size) return allItems;
     return allItems.filter((m) => selectedGroups.has(m.materialGroupId));
   }, [allItems, selectedGroups]);
 
@@ -283,9 +284,6 @@ const MaterialStockReport: React.FC = () => {
 
   /** Fetch report */
   const handleShow = async () => {
-    if (!selectedGroups.size) {
-      return Swal.fire("Warning", "Please select at least one Material Group.", "warning");
-    }
     if (!selectedItems.size) {
       return Swal.fire("Warning", "Please select at least one Material Item.", "warning");
     }
@@ -570,9 +568,8 @@ const MaterialStockReport: React.FC = () => {
                   type="text"
                   value={itemSearch}
                   onChange={(e) => setItemSearch(e.target.value)}
-                  placeholder={selectedGroups.size ? "Search item..." : "Select group(s) first..."}
+                  placeholder={selectedGroups.size ? "Search item in selected group(s)..." : "Search all material items..."}
                   className="p-2 border rounded w-full text-sm"
-                  disabled={!selectedGroups.size}
                 />
                 <div className="mt-1 text-[11px] text-gray-600">
                   Showing <strong>{itemOptionsFiltered.length}</strong> of{" "}
@@ -581,11 +578,7 @@ const MaterialStockReport: React.FC = () => {
               </div>
 
               <div className="h-52 overflow-auto">
-                {!selectedGroups.size ? (
-                  <div className="text-xs text-gray-500">
-                    Select Material Group(s) to view items.
-                  </div>
-                ) : (
+                {(
                   <>
                     {itemOptionsFiltered.map((m) => (
                       <label key={m.id} className="block text-sm">

@@ -30,6 +30,9 @@ const DyeingMaterialReturn: React.FC = () => {
   const [dated, setDated] = useState<string>("");
   const [partyName, setPartyName] = useState<string>("");
   const [partyId, setPartyId] = useState<string>("");
+  const [receivedPartyName, setReceivedPartyName] = useState<string>("");
+  const [receivedPartyId, setReceivedPartyId] = useState<string>("");
+  const [allParties, setAllParties] = useState<Party[]>([]);
   const [vehicleNo, setVehicleNo] = useState<string>("");
   const [through, setThrough] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
@@ -45,7 +48,7 @@ const DyeingMaterialReturn: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const [lotSearch, setLotSearch] = useState<string>("");
 
-  // Load parties on mount
+  // Load Dyeing parties for the main Party dropdown and all parties for Received Party.
   useEffect(() => {
     const loadParties = async () => {
       try {
@@ -57,6 +60,17 @@ const DyeingMaterialReturn: React.FC = () => {
       }
     };
     loadParties();
+
+    const loadAllParties = async () => {
+      try {
+        const response = await api.get("/party/all");
+        setAllParties(Array.isArray(response.data) ? response.data : []);
+      } catch (err) {
+        console.error("Failed to fetch received parties", err);
+        Swal.fire("Error", "Failed to load Received Party list", "error");
+      }
+    };
+    loadAllParties();
   }, []);
 
   // When a party is selected, automatically fetch ALL its dyeing inward rows.
@@ -77,8 +91,12 @@ const DyeingMaterialReturn: React.FC = () => {
     const loadPartySummary = async () => {
       setLoading(true);
       try {
-        const response = await api.get("/dyeing-inward");
-        const allInwards = Array.isArray(response.data) ? response.data : [];
+        const [inwardResponse, returnResponse] = await Promise.all([
+          api.get("/dyeing-inward"),
+          api.get("/dyeing-material-return/list"),
+        ]);
+        const allInwards = Array.isArray(inwardResponse.data) ? inwardResponse.data : [];
+        const previousReturns = Array.isArray(returnResponse.data) ? returnResponse.data : [];
         const normalizedParty = partyName.trim().toLowerCase();
         const filtered = allInwards.filter(
           (inward: any) =>
@@ -125,12 +143,46 @@ const DyeingMaterialReturn: React.FC = () => {
           });
         });
 
-        const summaryRows: RowData[] = Array.from(grouped.values()).map((row: any) => ({
-          ...row,
-          rolls: String(row.rolls),
-          weight: String(row.weight),
-          wastage: String(row.wastage),
-        }));
+        // Subtract quantities already returned for this party. Fully returned lots disappear.
+        const returnedByKey = new Map<string, { rolls: number; weight: number }>();
+        previousReturns.forEach((materialReturn: any) => {
+          const sameParty =
+            (materialReturn.partyId != null && String(materialReturn.partyId) === String(partyId)) ||
+            (materialReturn.partyId == null &&
+              String(materialReturn.partyName || "").trim().toLowerCase() === normalizedParty);
+          if (!sameParty) return;
+
+          (Array.isArray(materialReturn.rows) ? materialReturn.rows : []).forEach((returnedRow: any) => {
+            const key = [
+              String(returnedRow.lotNo || "").trim().toLowerCase(),
+              String(returnedRow.item || "").trim().toLowerCase(),
+              String(returnedRow.shade || "").trim().toLowerCase(),
+            ].join("||");
+            const balance = returnedByKey.get(key) || { rolls: 0, weight: 0 };
+            balance.rolls += Number(returnedRow.rolls) || 0;
+            balance.weight += Number(returnedRow.weight) || 0;
+            returnedByKey.set(key, balance);
+          });
+        });
+
+        const summaryRows: RowData[] = Array.from(grouped.values())
+          .map((row: any) => {
+            const key = [
+              String(row.lotNo || "").trim().toLowerCase(),
+              String(row.item || "").trim().toLowerCase(),
+              String(row.shade || "").trim().toLowerCase(),
+            ].join("||");
+            const returned = returnedByKey.get(key) || { rolls: 0, weight: 0 };
+            const remainingRolls = Math.max(0, (Number(row.rolls) || 0) - returned.rolls);
+            const remainingWeight = Math.max(0, (Number(row.weight) || 0) - returned.weight);
+            return {
+              ...row,
+              rolls: String(Number(remainingRolls.toFixed(3))),
+              weight: String(Number(remainingWeight.toFixed(3))),
+              wastage: String(row.wastage),
+            };
+          })
+          .filter((row: RowData) => Number(row.rolls) > 0 || Number(row.weight) > 0);
 
         setRows(summaryRows.length ? summaryRows : [{
           id: Date.now(),
@@ -232,6 +284,8 @@ const DyeingMaterialReturn: React.FC = () => {
     dated,
     partyName,
     partyId: Number(partyId),
+    receivedPartyName,
+    receivedPartyId: receivedPartyId ? Number(receivedPartyId) : null,
     inwardId: null,
     vehicleNo,
     through,
@@ -353,6 +407,8 @@ const DyeingMaterialReturn: React.FC = () => {
     setDated("");
     setPartyName("");
     setPartyId("");
+    setReceivedPartyName("");
+    setReceivedPartyId("");
     setVehicleNo("");
     setThrough("");
     setNarration("");
@@ -379,7 +435,9 @@ const DyeingMaterialReturn: React.FC = () => {
       setChallanNo(data.challanNo || "");
       setDated(data.dated || "");
       setPartyName(data.partyName || "");
-      setPartyId(String(data.partyId) || "");
+      setPartyId(String(data.partyId ?? ""));
+      setReceivedPartyName(data.receivedPartyName || "");
+      setReceivedPartyId(String(data.receivedPartyId ?? ""));
       setVehicleNo(data.vehicleNo || "");
       setThrough(data.through || "");
       setNarration(data.narration || "");
@@ -427,6 +485,7 @@ const DyeingMaterialReturn: React.FC = () => {
                   <th>Date</th>
                   <th>Challan No</th>
                   <th>Party</th>
+                  <th>Received Party</th>
                   <th>Total Weight</th>
                   <th>Actions</th>
                 </tr>
@@ -439,7 +498,8 @@ const DyeingMaterialReturn: React.FC = () => {
                     <td>${i + 1}</td>
                     <td>${item.dated ? new Date(item.dated).toLocaleDateString() : "-"}</td>
                     <td>${item.challanNo}</td>
-                    <td>${item.partyName}</td>
+                    <td>${item.partyName || "-"}</td>
+                    <td>${item.receivedPartyName || "-"}</td>
                     <td>${Number(item.totalWeight || 0).toFixed(2)}</td>
                     <td>
                       <button class="edit-btn" data-id="${
@@ -549,6 +609,28 @@ const DyeingMaterialReturn: React.FC = () => {
             </div>
 
             <div>
+              <label className="block font-semibold">
+                Received Party
+              </label>
+              <select
+                value={receivedPartyId}
+                onChange={(e) => {
+                  const selectedParty = allParties.find((p) => String(p.id) === e.target.value);
+                  setReceivedPartyId(e.target.value);
+                  setReceivedPartyName(selectedParty?.partyName || "");
+                }}
+                className="border p-2 rounded w-full"
+              >
+                <option value="">-- Select Received Party --</option>
+                {allParties.map((party) => (
+                  <option key={party.id} value={party.id}>
+                    {party.partyName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <label className="block font-semibold">Vehicle No.</label>
               <input
                 type="text"
@@ -593,8 +675,15 @@ const DyeingMaterialReturn: React.FC = () => {
               <label className="flex cursor-pointer items-center gap-2 font-medium">
                 <input
                   type="checkbox"
-                  checked={rows.length > 0 && rows.every((row) => row.selected)}
-                  onChange={(e) => setRows((prev) => prev.map((row) => row.lotNo.toLowerCase().includes(lotSearch.trim().toLowerCase()) ? { ...row, selected: e.target.checked } : row))}
+                  checked={
+                    rows.filter((row) => row.lotNo.toLowerCase().includes(lotSearch.trim().toLowerCase())).length > 0 &&
+                    rows.filter((row) => row.lotNo.toLowerCase().includes(lotSearch.trim().toLowerCase())).every((row) => row.selected)
+                  }
+                  onChange={(e) => setRows((prev) => prev.map((row) =>
+                    row.lotNo.toLowerCase().includes(lotSearch.trim().toLowerCase())
+                      ? { ...row, selected: e.target.checked }
+                      : row
+                  ))}
                 />
                 Select All
               </label>

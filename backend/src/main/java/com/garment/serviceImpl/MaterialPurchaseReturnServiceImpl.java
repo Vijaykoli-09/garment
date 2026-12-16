@@ -1,9 +1,13 @@
 package com.garment.serviceImpl;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.garment.DTO.MaterialPurchaseReturnItemDTO;
 import com.garment.DTO.MaterialPurchaseReturnRequestDTO;
@@ -21,7 +25,7 @@ import com.garment.repository.PurchaseOrderItemRepository;
 import com.garment.repository.ShadeRepository;
 import com.garment.service.MaterialPurchaseReturnService;
 
-import jakarta.transaction.Transactional;
+import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -37,57 +41,62 @@ public class MaterialPurchaseReturnServiceImpl implements MaterialPurchaseReturn
 
     @Override
     public MaterialPurchaseReturn create(MaterialPurchaseReturnRequestDTO dto) {
+        validateHeader(dto);
+
         Party party = partyRepo.findById(dto.getPartyId())
-                .orElseThrow(() -> new RuntimeException("Party not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Party not found"));
 
-        MaterialPurchaseReturn pr = new MaterialPurchaseReturn();
-        pr.setDate(dto.getDate());
-        pr.setChallanNo(dto.getChallanNo());
-        pr.setParty(party);
+        Party receivedParty = partyRepo.findById(dto.getReceivedPartyId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Received Party not found"));
 
-        if (dto.getItems() != null) {
-            for (MaterialPurchaseReturnItemDTO itemDto : dto.getItems()) {
-                pr.getItems().add(toEntityItem(pr, itemDto));
-            }
-        }
+        MaterialPurchaseReturn entity = new MaterialPurchaseReturn();
+        entity.setDate(dto.getDate());
+        entity.setChallanNo(dto.getChallanNo());
+        entity.setParty(party);
+        entity.setReceivedParty(receivedParty);
+        replaceItems(entity, dto.getItems());
 
-        return returnRepo.save(pr);
+        return returnRepo.save(entity);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public MaterialPurchaseReturn get(Long id) {
         return returnRepo.findById(id)
-                .orElseThrow(() -> new RuntimeException("Material Purchase Return not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Material Purchase Return not found"));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<MaterialPurchaseReturnResponseDTO> getAll() {
-        return returnRepo.findAllWithItems()
-                .stream()
+        return returnRepo.findAllWithItems().stream()
                 .map(this::toResponseDTO)
                 .collect(Collectors.toList());
     }
 
     @Override
     public MaterialPurchaseReturn update(Long id, MaterialPurchaseReturnRequestDTO dto) {
+        validateHeader(dto);
+
         MaterialPurchaseReturn existing = returnRepo.findById(id)
-                .orElseThrow(() -> new RuntimeException("Material Purchase Return not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Material Purchase Return not found"));
 
         Party party = partyRepo.findById(dto.getPartyId())
-                .orElseThrow(() -> new RuntimeException("Party not found"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Party not found"));
+
+        Party receivedParty = partyRepo.findById(dto.getReceivedPartyId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Received Party not found"));
 
         existing.setDate(dto.getDate());
         existing.setChallanNo(dto.getChallanNo());
         existing.setParty(party);
+        existing.setReceivedParty(receivedParty);
 
-        // Frontend doesn't send itemId, easiest stable update is clear + re-add
         existing.getItems().clear();
-
-        if (dto.getItems() != null) {
-            for (MaterialPurchaseReturnItemDTO itemDto : dto.getItems()) {
-                existing.getItems().add(toEntityItem(existing, itemDto));
-            }
-        }
+        replaceItems(existing, dto.getItems());
 
         return returnRepo.save(existing);
     }
@@ -95,120 +104,213 @@ public class MaterialPurchaseReturnServiceImpl implements MaterialPurchaseReturn
     @Override
     public void delete(Long id) {
         MaterialPurchaseReturn existing = returnRepo.findById(id)
-                .orElseThrow(() -> new RuntimeException("Material Purchase Return not found"));
-        returnRepo.delete(existing); // orphanRemoval=true deletes child items
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Material Purchase Return not found"));
+        returnRepo.delete(existing);
     }
 
     @Override
-    public MaterialPurchaseReturnResponseDTO toResponseDTO(MaterialPurchaseReturn pr) {
+    @Transactional(readOnly = true)
+    public MaterialPurchaseReturnResponseDTO toResponseDTO(MaterialPurchaseReturn entity) {
         MaterialPurchaseReturnResponseDTO dto = new MaterialPurchaseReturnResponseDTO();
+        dto.setId(entity.getId());
+        dto.setDate(entity.getDate());
+        dto.setChallanNo(entity.getChallanNo());
 
-        dto.setId(pr.getId());
-        dto.setDate(pr.getDate());
-        dto.setChallanNo(pr.getChallanNo());
+        if (entity.getParty() != null) {
+            dto.setPartyId(entity.getParty().getId());
+            dto.setPartyName(entity.getParty().getPartyName());
+        }
 
-        dto.setPartyId(pr.getParty() != null ? pr.getParty().getId() : null);
-        dto.setPartyName(pr.getParty() != null ? pr.getParty().getPartyName() : null);
+        if (entity.getReceivedParty() != null) {
+            dto.setReceivedPartyId(entity.getReceivedParty().getId());
+            dto.setReceivedPartyName(entity.getReceivedParty().getPartyName());
+        }
 
-        List<MaterialPurchaseReturnItemDTO> items = pr.getItems().stream().map(item -> {
-            MaterialPurchaseReturnItemDTO i = new MaterialPurchaseReturnItemDTO();
-
-            i.setOrderNo(item.getOrderNo());
-            i.setReturnRolls(item.getReturnRolls());
-            i.setQuantity(item.getQuantity() != null ? item.getQuantity().doubleValue() : 0.0);
-            i.setReturnWeight(item.getReturnWeight());
-
-            i.setUnit(item.getUnit());
-            i.setRate(item.getRate());
-            i.setAmount(item.getAmount());
-
-            if (item.getMaterial() != null) {
-                i.setMaterialId(item.getMaterial().getId());
-                i.setMaterialName(item.getMaterial().getMaterialName());
-                i.setItemName(item.getMaterial().getMaterialName());
-            }
-
-            if (item.getShade() != null) {
-                i.setShadeCode(item.getShade().getShadeCode());
-                i.setShadeName(item.getShade().getShadeName());
-            } else {
-                i.setShadeCode(null);
-                i.setShadeName("");
-            }
-
-            return i;
-        }).collect(Collectors.toList());
-
-        dto.setItems(items);
+        dto.setItems(entity.getItems().stream().map(this::toItemDTO).collect(Collectors.toList()));
         return dto;
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<MaterialPurchaseReturnItemDTO> getTemplateByParty(Long partyId) {
-        List<PurchaseOrderItem> items = purchaseOrderItemRepository.findItemsByPartyId(partyId);
+        List<PurchaseOrderItem> orderItems =
+                purchaseOrderItemRepository.findItemsByPartyId(partyId);
 
-        return items.stream().map(poi -> {
-            MaterialPurchaseReturnItemDTO dto = new MaterialPurchaseReturnItemDTO();
-
-            // Material
-            if (poi.getItem() != null) {
-                dto.setMaterialId(poi.getItem().getId());
-                dto.setMaterialName(poi.getItem().getMaterialName());
-                dto.setItemName(poi.getItem().getMaterialName());
-                dto.setUnit(poi.getItem().getMaterialUnit());
-            } else {
-                dto.setMaterialId(null);
-                dto.setMaterialName("");
-                dto.setItemName("");
-                dto.setUnit(poi.getUnit());
-            }
-
-            // Shade
-            if (poi.getShade() != null) {
-                dto.setShadeCode(poi.getShade().getShadeCode());
-                dto.setShadeName(poi.getShade().getShadeName());
-            }
-
-            dto.setReturnRolls(poi.getRoll());
-            dto.setQuantity(poi.getQuantity() != null ? poi.getQuantity().doubleValue() : 0.0);
-            dto.setRate(poi.getRate());
-            dto.setAmount(poi.getAmount());
-
-            dto.setReturnWeight(0.0); // not present in PO item normally
-
-            dto.setOrderNo(poi.getPurchaseOrder() != null ? poi.getPurchaseOrder().getOrderNo() : "");
-            return dto;
-        }).collect(Collectors.toList());
+        List<MaterialPurchaseReturnItemDTO> result = new ArrayList<>();
+        for (PurchaseOrderItem orderItem : orderItems) {
+            result.add(mapPurchaseOrderItem(orderItem));
+        }
+        return result;
     }
 
-    private MaterialPurchaseReturnItem toEntityItem(MaterialPurchaseReturn pr, MaterialPurchaseReturnItemDTO itemDto) {
+    private void validateHeader(MaterialPurchaseReturnRequestDTO dto) {
+        if (dto == null || dto.getDate() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Date is required");
+        }
+        if (dto.getPartyId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Party Name is required");
+        }
+        if (dto.getReceivedPartyId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Received Party is required");
+        }
+        if (dto.getItems() == null || dto.getItems().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At least one return item is required");
+        }
+    }
 
-        Material m = materialRepo.findById(itemDto.getMaterialId())
-                .orElseThrow(() -> new RuntimeException("Material not found"));
+    private void replaceItems(MaterialPurchaseReturn parent, List<MaterialPurchaseReturnItemDTO> itemDTOs) {
+        if (itemDTOs == null) return;
+        for (MaterialPurchaseReturnItemDTO dto : itemDTOs) {
+            parent.getItems().add(toEntityItem(parent, dto));
+        }
+    }
 
-        Shade s = null;
-        if (itemDto.getShadeCode() != null && !itemDto.getShadeCode().isBlank()) {
-            // Assumes Shade @Id is shadeCode (String). If Shade @Id is Long, change this.
-            s = shadeRepo.findById(itemDto.getShadeCode()).orElse(null);
+    private MaterialPurchaseReturnItemDTO mapPurchaseOrderItem(PurchaseOrderItem source) {
+        MaterialPurchaseReturnItemDTO dto = new MaterialPurchaseReturnItemDTO();
+
+        Object materialObject = invoke(source, "getItem");
+        if (materialObject instanceof Material) {
+            Material material = (Material) materialObject;
+            dto.setMaterialId(material.getId());
+            dto.setMaterialName(material.getMaterialName());
+            dto.setItemName(material.getMaterialName());
+            dto.setUnit(material.getMaterialUnit());
+            Object group = invoke(material, "getMaterialGroup");
+            dto.setMaterialGroupId(asLong(invoke(group, "getId")));
+            dto.setMaterialGroupName(firstNonBlank(
+                    asString(invoke(group, "getGroupName")),
+                    asString(invoke(group, "getName"))));
+        }
+
+        Object fabrication = invoke(source, "getFabrication");
+        dto.setFabricationSerialNo(firstNonBlank(
+                asString(invoke(source, "getFabricationSerialNo")),
+                asString(invoke(fabrication, "getSerialNo"))));
+        dto.setFabricationName(firstNonBlank(
+                asString(invoke(source, "getFabricationName")),
+                asString(invoke(fabrication, "getFabricName"))));
+        dto.setFabricName(dto.getFabricationName());
+
+        Shade shade = source.getShade();
+        if (shade != null) {
+            dto.setShadeCode(shade.getShadeCode());
+            dto.setShadeName(shade.getShadeName());
+        }
+
+        dto.setOrderNo(source.getPurchaseOrder() != null
+                ? source.getPurchaseOrder().getOrderNo() : "");
+        dto.setReceivedRolls(source.getRoll());
+        dto.setReceivedWeight(0.0);
+        dto.setQuantity(source.getQuantity() != null
+                ? source.getQuantity().doubleValue() : 0.0);
+        dto.setRate(source.getRate());
+        dto.setAmount(source.getAmount());
+        return dto;
+    }
+
+    private MaterialPurchaseReturnItemDTO toItemDTO(MaterialPurchaseReturnItem item) {
+        MaterialPurchaseReturnItemDTO dto = new MaterialPurchaseReturnItemDTO();
+        dto.setOrderNo(item.getOrderNo());
+        dto.setMaterialGroupName(item.getMaterialGroupName());
+        dto.setFabricationSerialNo(item.getFabricationSerialNo());
+        dto.setFabricationName(item.getFabricationName());
+        dto.setFabricName(item.getFabricationName());
+        dto.setReceivedRolls(item.getReceivedRolls());
+        dto.setReceivedWeight(item.getReceivedWeight());
+        dto.setReturnRolls(item.getReturnRolls());
+        dto.setQuantity(item.getQuantity() == null ? 0.0 : item.getQuantity().doubleValue());
+        dto.setReturnWeight(item.getReturnWeight());
+        dto.setUnit(item.getUnit());
+        dto.setRate(item.getRate());
+        dto.setAmount(item.getAmount());
+
+        if (item.getMaterial() != null) {
+            dto.setMaterialId(item.getMaterial().getId());
+            dto.setMaterialName(item.getMaterial().getMaterialName());
+            dto.setItemName(item.getMaterial().getMaterialName());
+            Object group = invoke(item.getMaterial(), "getMaterialGroup");
+            if (dto.getMaterialGroupName() == null || dto.getMaterialGroupName().isBlank()) {
+                dto.setMaterialGroupName(firstNonBlank(
+                        asString(invoke(group, "getGroupName")),
+                        asString(invoke(group, "getName"))));
+            }
+            dto.setMaterialGroupId(asLong(invoke(group, "getId")));
+        } else {
+            dto.setItemName(item.getFabricationName());
+        }
+
+        if (item.getShade() != null) {
+            dto.setShadeCode(item.getShade().getShadeCode());
+            dto.setShadeName(item.getShade().getShadeName());
+        }
+        return dto;
+    }
+
+    private MaterialPurchaseReturnItem toEntityItem(
+            MaterialPurchaseReturn parent,
+            MaterialPurchaseReturnItemDTO dto) {
+
+        Material material = null;
+        if (dto.getMaterialId() != null) {
+            material = materialRepo.findById(dto.getMaterialId())
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.BAD_REQUEST, "Material not found: " + dto.getMaterialId()));
+        }
+
+        Shade shade = null;
+        if (dto.getShadeCode() != null && !dto.getShadeCode().isBlank()) {
+            shade = shadeRepo.findById(dto.getShadeCode()).orElse(null);
+        }
+
+        if (material == null &&
+                (firstNonBlank(dto.getFabricationName(), dto.getFabricName()) == null
+                        || firstNonBlank(dto.getFabricationName(), dto.getFabricName()).isBlank()) &&
+                (dto.getFabricationSerialNo() == null || dto.getFabricationSerialNo().isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Return item must have a Material Item or Fabric Name");
         }
 
         MaterialPurchaseReturnItem item = new MaterialPurchaseReturnItem();
-        item.setMaterialPurchaseReturn(pr);
-        item.setMaterial(m);
-        item.setShade(s);
-
-        item.setOrderNo(itemDto.getOrderNo());
-        item.setReturnRolls(itemDto.getReturnRolls());
-
-        // entity quantity is Integer, frontend sends number => safely convert
-        item.setQuantity(itemDto.getQuantity() != null ? itemDto.getQuantity().intValue() : 0);
-
-        item.setReturnWeight(itemDto.getReturnWeight() != null ? itemDto.getReturnWeight() : 0.0);
-
-        item.setUnit(itemDto.getUnit() != null ? itemDto.getUnit() : m.getMaterialUnit());
-        item.setRate(itemDto.getRate() != null ? itemDto.getRate() : 0.0);
-        item.setAmount(itemDto.getAmount() != null ? itemDto.getAmount() : 0.0);
-
+        item.setMaterialPurchaseReturn(parent);
+        item.setMaterial(material);
+        item.setShade(shade);
+        item.setMaterialGroupName(dto.getMaterialGroupName());
+        item.setFabricationSerialNo(dto.getFabricationSerialNo());
+        item.setFabricationName(firstNonBlank(dto.getFabricationName(), dto.getFabricName()));
+        item.setReceivedRolls(dto.getReceivedRolls());
+        item.setReceivedWeight(dto.getReceivedWeight());
+        item.setReturnRolls(dto.getReturnRolls());
+        item.setQuantity(dto.getQuantity() == null ? 0 : dto.getQuantity().intValue());
+        item.setReturnWeight(dto.getReturnWeight() == null ? 0.0 : dto.getReturnWeight());
+        item.setUnit(dto.getUnit() != null ? dto.getUnit()
+                : (material != null ? material.getMaterialUnit() : ""));
+        item.setRate(dto.getRate() == null ? 0.0 : dto.getRate());
+        item.setAmount(dto.getAmount() == null ? 0.0 : dto.getAmount());
+        item.setOrderNo(dto.getOrderNo());
         return item;
+    }
+
+    private Object invoke(Object target, String getter) {
+        if (target == null) return null;
+        try {
+            return target.getClass().getMethod(getter).invoke(target);
+        } catch (ReflectiveOperationException ex) {
+            return null;
+        }
+    }
+
+    private String asString(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private Long asLong(Object value) {
+        if (value == null) return null;
+        try { return Long.valueOf(value.toString()); }
+        catch (NumberFormatException ex) { return null; }
+    }
+
+    private String firstNonBlank(String first, String second) {
+        return first != null && !first.isBlank() ? first : second;
     }
 }

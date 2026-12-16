@@ -14,6 +14,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+
 import com.garment.DTO.MaterialPurchaseEntryDTO;
 import com.garment.DTO.MaterialPurchaseEntryListDTO;
 import com.garment.DTO.MaterialPurchaseEntryItemResponseDTO;
@@ -24,6 +27,7 @@ import com.garment.DTO.PagedResponse;
 import com.garment.model.Material;
 import com.garment.model.MaterialPurchaseEntry;
 import com.garment.model.MaterialPurchaseEntryItem;
+import com.garment.model.Fabrication;
 import com.garment.model.Party;
 import com.garment.repository.MaterialPurchaseRepository;
 import com.garment.repository.MaterialRepository;
@@ -35,6 +39,9 @@ public class MaterialPurchaseEntryService {
     private final MaterialPurchaseRepository entryRepository;
     private final PartyRepository partyRepository;
     private final MaterialRepository materialRepository;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public MaterialPurchaseEntryService(
             MaterialPurchaseRepository entryRepository,
@@ -64,7 +71,8 @@ public class MaterialPurchaseEntryService {
         Page<MaterialPurchaseEntryListDTO> results = entryRepository.searchPaged(query, PageRequest.of(safePage, safeSize))
                 .map(row -> new MaterialPurchaseEntryListDTO(
                         row.getId(), row.getChallanNo(), row.getDate(), row.getPartyName(),
-                        row.getMaterialNames(), row.getTotalQuantity(), row.getTotalAmount()));
+                        row.getMaterialNames(), row.getFabricationNames(),
+                        row.getTotalQuantity(), row.getTotalAmount()));
         return PagedResponse.of(results);
     }
 
@@ -181,6 +189,20 @@ public class MaterialPurchaseEntryService {
         }
 
         item.setOrderNo(dto.getOrderNo());
+
+        // Fabrication is optional for backward compatibility with existing entries.
+        String fabricationSerialNo = dto.getFabricationSerialNo();
+        if (fabricationSerialNo != null && !fabricationSerialNo.isBlank()) {
+            Fabrication fabrication = entityManager.find(Fabrication.class, fabricationSerialNo.trim());
+            if (fabrication == null) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Invalid fabricationSerialNo: " + fabricationSerialNo);
+            }
+            item.setFabrication(fabrication);
+        } else {
+            item.setFabrication(null);
+        }
         item.setShadeCode(dto.getShadeCode());
         item.setShadeName(dto.getShadeName());
 
@@ -230,6 +252,10 @@ public class MaterialPurchaseEntryService {
 
         dto.setId(item.getId());
         dto.setOrderNo(item.getOrderNo());
+        if (item.getFabrication() != null) {
+            dto.setFabricationSerialNo(item.getFabrication().getSerialNo());
+            dto.setFabricationName(item.getFabrication().getFabricName());
+        }
         dto.setShadeCode(item.getShadeCode());
         dto.setShadeName(item.getShadeName());
 

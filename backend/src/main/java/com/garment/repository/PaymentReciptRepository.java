@@ -38,7 +38,7 @@ public interface PaymentReciptRepository extends JpaRepository<PaymentRecipt, Lo
                     end,
                     ''
                )) like :q
-            order by r.id asc
+            order by r.to_date desc nulls last, r.payment_date desc nulls last, r.id desc
             """,
             countQuery = """
             select count(*)

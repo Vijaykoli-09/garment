@@ -13,6 +13,7 @@ import com.garment.DTO.MaterialPurchaseOrderItemResponseDTO;
 import com.garment.DTO.MaterialPurchaseOrderRequestDto;
 import com.garment.DTO.MaterialPurchaseOrderResponseDto;
 import com.garment.model.Material;
+import com.garment.model.Fabrication;
 import com.garment.model.MaterialGroup;
 import com.garment.model.MaterialPurchaseOrder;
 import com.garment.model.MaterialPurchaseOrderItem;
@@ -24,6 +25,8 @@ import com.garment.repository.PartyRepository;
 import com.garment.service.MaterialPurchaseOrderService;
 
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 @Service
 @Transactional
@@ -33,6 +36,9 @@ public class MaterialPurchaseOrderServiceImpl implements MaterialPurchaseOrderSe
     private final PartyRepository partyRepo;
     private final MaterialRepository materialRepo;
     private final MaterialGroupRepository groupRepo;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public MaterialPurchaseOrderServiceImpl(
             MaterialPurchaseOrderRepository orderRepo,
@@ -151,6 +157,16 @@ public class MaterialPurchaseOrderServiceImpl implements MaterialPurchaseOrderSe
         }
         item.setMaterial(material);
 
+        Fabrication fabrication = null;
+        if (dto.fabricationSerialNo != null && !dto.fabricationSerialNo.trim().isEmpty()) {
+            fabrication = entityManager.find(Fabrication.class, dto.fabricationSerialNo.trim());
+            if (fabrication == null) {
+                throw new EntityNotFoundException(
+                        "Fabrication not found: " + dto.fabricationSerialNo);
+            }
+        }
+        item.setFabrication(fabrication);
+
         item.setShadeCode(dto.shadeCode);
         item.setRoll(dto.roll);
         item.setQuantity(dto.quantity);
@@ -189,6 +205,11 @@ public class MaterialPurchaseOrderServiceImpl implements MaterialPurchaseOrderSe
                 if (item.getMaterial() != null) {
                     i.materialId = item.getMaterial().getId().intValue();
                     i.materialName = item.getMaterial().getMaterialName();
+                }
+
+                if (item.getFabrication() != null) {
+                    i.fabricationSerialNo = item.getFabrication().getSerialNo();
+                    i.fabricationName = item.getFabrication().getFabricName();
                 }
 
                 i.shadeCode = item.getShadeCode();

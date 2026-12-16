@@ -1,6 +1,7 @@
 package com.garment.model;
 
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -26,29 +27,30 @@ public class MaterialPurchaseReturnItem {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "material_purchase_return_id")
     private MaterialPurchaseReturn materialPurchaseReturn;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "material_id")
     private Material material;
 
-    @ManyToOne
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "shade_code")
     private Shade shade;
 
+    private String materialGroupName;
+    private String fabricationSerialNo;
+    private String fabricationName;
+
+    private String receivedRolls;
+    private Double receivedWeight;
+
     private String returnRolls;
-
     private Integer quantity;
-
-    private Double returnWeight;   // ✅ added (because your UI has returnWeight)
-
+    private Double returnWeight;
     private String unit;
-
     private Double rate;
-
     private Double amount;
-
     private String orderNo;
 }

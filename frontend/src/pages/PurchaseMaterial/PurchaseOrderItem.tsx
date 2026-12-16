@@ -8,6 +8,7 @@ interface RowData {
   yarnName: string;
   materialGroupId: string;
   materialId: string;
+  fabricationSerialNo: string;
   shadeCode: string;
   roll: string;
   quantity: string;
@@ -23,6 +24,7 @@ const PurchaseOrderItem: React.FC = () => {
   const [date, setDate] = useState("");
   const [parties, setParties] = useState<any[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
+  const [fabrications, setFabrications] = useState<any[]>([]);
   const [shades, setShades] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   // const [yarns, setYarns] = useState<any[]>([]);
@@ -62,6 +64,7 @@ const PurchaseOrderItem: React.FC = () => {
         yarnName: "",
         materialGroupId: "",
         materialId: "",
+        fabricationSerialNo: "",
         shadeCode: "",
         roll: "",
         quantity: "",
@@ -82,18 +85,19 @@ const PurchaseOrderItem: React.FC = () => {
   useEffect(() => {
     const fetchMeta = async () => {
       try {
-        const [partyRes, materialRes, shadeRes, groupRes] =
+        const [partyRes, materialRes, shadeRes, groupRes, fabricationRes] =
           await Promise.all([
             api.get("/party/category/Purchase"),
             api.get("/materials"),
             api.get("/shade/list"),
             api.get("/material-groups"),
-            // api.get("/yarn/list"),
+            api.get("/fabrication"),
           ]);
         setParties(partyRes.data);
         setMaterials(materialRes.data);
         setShades(shadeRes.data);
         setGroups(groupRes.data);
+        setFabrications(Array.isArray(fabricationRes.data) ? fabricationRes.data : []);
         // setYarns(yarnRes.data);
       } catch (err) {
         console.error("Meta fetch error:", err);
@@ -150,6 +154,7 @@ const PurchaseOrderItem: React.FC = () => {
         // yarnName: r.yarnName || null,
         materialGroupId: r.materialGroupId ? parseInt(r.materialGroupId) : null,
         materialId: r.materialId ? parseInt(r.materialId) : null,
+        fabricationSerialNo: r.fabricationSerialNo || null,
         shadeCode: r.shadeCode || null,
         roll: r.roll || null,
         quantity: r.quantity ? parseInt(r.quantity) : null,
@@ -263,6 +268,7 @@ const PurchaseOrderItem: React.FC = () => {
         // yarnName: i.yarnName || "",
         materialGroupId: i.materialGroupId?.toString() || "",
         materialId: i.materialId?.toString() || "",
+        fabricationSerialNo: i.fabricationSerialNo || "",
         shadeCode: i.shadeCode || "",
         roll: i.roll?.toString() || "",
         quantity: i.quantity?.toString() || "",
@@ -396,6 +402,7 @@ const PurchaseOrderItem: React.FC = () => {
               <th>S.No</th>
               <th>Material Group</th>
               <th>Material</th>
+              <th>Fabrication</th>
               <th>Shade</th>
               <th>Roll</th>
               <th>Qty</th>
@@ -411,6 +418,8 @@ const PurchaseOrderItem: React.FC = () => {
             groups.find((g) => g.id === r.materialGroupId)?.materialGroup || "";
           const materialName =
             materials.find((m) => m.id === r.materialId)?.materialName || "";
+          const fabricationName =
+            fabrications.find((f) => f.serialNo === r.fabricationSerialNo)?.fabricName || "";
           const shadeName =
             shades.find((s) => s.shadeCode === r.shadeCode)?.shadeName || "";
 
@@ -419,6 +428,7 @@ const PurchaseOrderItem: React.FC = () => {
                   <td>${i + 1}</td>
                   <td>${groupName}</td>
                   <td>${materialName}</td>
+                  <td>${fabricationName}</td>
                   <td>${shadeName}</td>
                   <td>${r.roll}</td>
                   <td>${r.quantity}</td>
@@ -506,6 +516,7 @@ const PurchaseOrderItem: React.FC = () => {
                   <th className="border p-2">S No</th>
                   <th className="border p-2">Material Group</th>
                   <th className="border p-2">Material(Item)</th>
+                  <th className="border p-2">Fabrication</th>
                   <th className="border p-2">Shade</th>
                   <th className="border p-2">Roll</th>
                   <th className="border p-2">Quantity</th>
@@ -576,6 +587,24 @@ const PurchaseOrderItem: React.FC = () => {
                               {m.materialName}
                             </option>
                           ))}
+                      </select>
+                    </td>
+
+                    {/* Fabrication */}
+                    <td className="border p-1">
+                      <select
+                        value={row.fabricationSerialNo}
+                        onChange={(e) =>
+                          handleChange(row.id, "fabricationSerialNo", e.target.value)
+                        }
+                        className="border p-1 rounded w-full"
+                      >
+                        <option value="">Select Fabrication</option>
+                        {fabrications.map((f: any) => (
+                          <option key={f.serialNo} value={f.serialNo}>
+                            {f.fabricName} ({f.serialNo})
+                          </option>
+                        ))}
                       </select>
                     </td>
 
@@ -728,6 +757,7 @@ const PurchaseOrderItem: React.FC = () => {
                         <th className="border p-2 text-center">Date</th>
                         {/* <th className="border p-2 text-center">Yarn Name</th> */}
                         <th className="border p-2 text-center">Material Name</th>
+                        <th className="border p-2 text-center">Fabrication</th>
                         <th className="border p-2 text-center">Total Qty</th>
                         <th className="border p-2 text-center">Total Amount</th>
                         <th className="border p-2 text-center">Action</th>
@@ -777,6 +807,11 @@ const PurchaseOrderItem: React.FC = () => {
                               <td className="border p-2 text-center">
                                 {(order.items || [])
                                   .map((i: any) => i.materialName || "-")
+                                  .join(", ")}
+                              </td>
+                              <td className="border p-2 text-center">
+                                {(order.items || [])
+                                  .map((i: any) => i.fabricationName || "-")
                                   .join(", ")}
                               </td>
                               <td className="border p-2 text-center">

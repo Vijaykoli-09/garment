@@ -157,6 +157,8 @@ public class KnittingMaterialReturnServiceImpl
                             // -------------------------------------
                             // VALUES
                             // -------------------------------------
+                            r.setYarnName(rdto.getYarnName());
+
                             r.setRolls(
                                     rdto.getRolls()
                             );
@@ -337,6 +339,8 @@ public class KnittingMaterialReturnServiceImpl
                 // -------------------------------------
                 // VALUES
                 // -------------------------------------
+                r.setYarnName(rdto.getYarnName());
+
                 r.setRolls(
                         rdto.getRolls()
                 );

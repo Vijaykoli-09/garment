@@ -20,6 +20,7 @@ const routes = {
   parties: "/party/all",
   materialGroups: "/material-groups",
   materials: "/materials",
+  fabrications: "/fabrication",
 }
 
 // --- Types ---
@@ -54,12 +55,33 @@ interface Material {
   openingStock?: number
 }
 
+interface Fabrication {
+  serialNo: string
+  fabricationName: string
+}
+
+interface FabricationStockOption extends Fabrication {
+  shade: string
+  availableKho: number
+}
+
+const normalizeFabricName = (value: unknown): string =>
+  String(value ?? "")
+    .trim()
+    .replace(/^[A-Za-z0-9_-]+\s*\/\s*/, "")
+    .replace(/\s+/g, " ")
+    .toLocaleLowerCase()
+
 interface ItemRow {
   id: number
   materialGroupId: number | null
   materialGroupName: string
   materialId: number | null
   materialName: string
+  fabricationSerialNo: string
+  fabricationName: string
+  shade: string
+  kho: string
   unit: string
   qty: string
   rate: string
@@ -263,7 +285,9 @@ const ListViewModal: React.FC<ListViewModalProps> = ({
             <thead className="bg-green-100 sticky top-0">
               <tr>
                 <th className="border p-2">Sr.No</th>
-                <th className="border p-2">Material</th>
+                <th className="border p-2">Material / Fabrication</th>
+                <th className="border p-2">Shade</th>
+                <th className="border p-2">KHO (KG)</th>
                 <th className="border p-2">Unit</th>
                 <th className="border p-2">Qty</th>
                 <th className="border p-2">Rate</th>
@@ -277,22 +301,33 @@ const ListViewModal: React.FC<ListViewModalProps> = ({
                 <tr>
                   <td
                     className="border p-3 text-center text-gray-500"
-                    colSpan={8}
+                    colSpan={10}
                   >
                     No challans found
                   </td>
                 </tr>
               ) : (
                 challans.map((c: any, idx: number) => {
-                  const firstRow =
-                    Array.isArray(c.rows) && c.rows.length > 0
-                      ? c.rows[0]
-                      : {}
+                  const rows = Array.isArray(c.rows) ? c.rows : []
+                  const firstRow = rows[0] || {}
+                  const fabricationLabels = rows
+                    .map((row: any) => row.fabricationName || row.fabricName || row.materialName || "")
+                    .filter(Boolean)
+                  const shadeLabels = rows.map((row: any) => row.shade || "").filter(Boolean)
+                  const khoLabels = rows
+                    .filter((row: any) => row.kho !== null && row.kho !== undefined && row.kho !== "")
+                    .map((row: any) => `${row.kho} KG`)
                   return (
                     <tr key={c.id || idx} className="hover:bg-green-50">
                       <td className="border p-2 text-center">{idx + 1}</td>
                       <td className="border p-2">
-                        {firstRow.materialName || ""}
+                        {fabricationLabels.length ? fabricationLabels.join(", ") : ""}
+                      </td>
+                      <td className="border p-2">
+                        {shadeLabels.length ? shadeLabels.join(", ") : ""}
+                      </td>
+                      <td className="border p-2 text-right">
+                        {khoLabels.length ? khoLabels.join(", ") : ""}
                       </td>
                       <td className="border p-2">
                         {firstRow.unit || ""}
@@ -626,6 +661,9 @@ const OtherDispatchChallan: React.FC = () => {
   const [partyList, setPartyList] = useState<Party[]>([])
   const [materialGroups, setMaterialGroups] = useState<MaterialGroup[]>([])
   const [materials, setMaterials] = useState<Material[]>([])
+  const [fabrications, setFabrications] = useState<Fabrication[]>([])
+  const [fabricationStockOptions, setFabricationStockOptions] = useState<FabricationStockOption[]>([])
+  const [fabricationStockLoading, setFabricationStockLoading] = useState(false)
 
   // Item rows
   const [itemRows, setItemRows] = useState<ItemRow[]>([])
@@ -660,6 +698,10 @@ const OtherDispatchChallan: React.FC = () => {
     useState<number | null>(null)
   const [currentGroupIdForItem, setCurrentGroupIdForItem] =
     useState<number | null>(null)
+
+  const [isFabricationModalOpen, setIsFabricationModalOpen] = useState(false)
+  const [fabricationSearchText, setFabricationSearchText] = useState("")
+  const [currentRowIdForFabrication, setCurrentRowIdForFabrication] = useState<number | null>(null)
 
   // --- Load masters ---
 
@@ -696,6 +738,23 @@ const OtherDispatchChallan: React.FC = () => {
     }
   }, [])
 
+  const loadFabrications = useCallback(async () => {
+    try {
+      const res = await api.get<any[]>(routes.fabrications)
+      const list = Array.isArray(res.data) ? res.data : []
+      setFabrications(list.map((f: any) => ({
+        // FabricStockReport reads the master name from `fabricName`.
+        // Accept all known backend aliases so the same master records appear here.
+        serialNo: String(f.serialNo ?? f.fabricationSerialNo ?? f.serialNumber ?? f.id ?? ""),
+        fabricationName: String(f.fabricName ?? f.fabricationName ?? f.name ?? ""),
+      })).filter((f) => f.fabricationName))
+    } catch (err) {
+      console.error("Error loading fabrications:", err)
+      setFabrications([])
+      Swal.fire("Error", "Failed to load fabrication list", "error")
+    }
+  }, [])
+
   // --- New / Reset ---
 
   const handleAddNew = useCallback((showToast = false) => {
@@ -718,6 +777,10 @@ const OtherDispatchChallan: React.FC = () => {
         materialGroupName: "",
         materialId: null,
         materialName: "",
+        fabricationSerialNo: "",
+        fabricationName: "",
+        shade: "",
+        kho: "",
         unit: "",
         qty: "",
         rate: "",
@@ -740,6 +803,7 @@ const OtherDispatchChallan: React.FC = () => {
     loadParties()
     loadMaterialGroups()
     loadMaterials()
+    loadFabrications()
     handleAddNew(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -778,6 +842,10 @@ const OtherDispatchChallan: React.FC = () => {
         materialGroupName: "",
         materialId: null,
         materialName: "",
+        fabricationSerialNo: "",
+        fabricationName: "",
+        shade: "",
+        kho: "",
         unit: "",
         qty: "",
         rate: "",
@@ -875,20 +943,21 @@ const OtherDispatchChallan: React.FC = () => {
     const term = listViewSearchText.toLowerCase()
 
     return listViewChallanList.filter((c: any) => {
-      const firstRow =
-        Array.isArray(c.rows) && c.rows.length > 0
-          ? c.rows[0]
-          : {}
-      const matName = (firstRow.materialName || "").toLowerCase()
-      const unit = (firstRow.unit || "").toLowerCase()
-      const qty = String(firstRow.qty ?? "").toLowerCase()
-      const rate = String(firstRow.rate ?? "").toLowerCase()
-      const amt = String(firstRow.amt ?? "").toLowerCase()
+      const rows = Array.isArray(c.rows) ? c.rows : []
+      const rowSearchText = rows.map((row: any) => [
+        row.fabricationName,
+        row.fabricName,
+        row.materialName,
+        row.shade,
+        row.kho,
+        row.unit,
+        row.qty,
+        row.rate,
+        row.amt,
+      ].map((value) => String(value ?? "")).join(" ")).join(" ").toLowerCase()
       const netAmtStr = String(c.netAmt ?? "").toLowerCase()
 
-      return [matName, unit, qty, rate, amt, netAmtStr].some(
-        (field) => field.includes(term),
-      )
+      return [rowSearchText, netAmtStr].some((field) => field.includes(term))
     })
   }, [listViewSearchText, listViewChallanList])
 
@@ -934,6 +1003,10 @@ const OtherDispatchChallan: React.FC = () => {
             materialGroupName: r.materialGroupName || "",
             materialId: null,
             materialName: r.materialName || "",
+            fabricationSerialNo: r.fabricationSerialNo || "",
+            fabricationName: r.fabricationName || "",
+            shade: r.shade || "",
+            kho: r.kho !== null && r.kho !== undefined ? String(r.kho) : "",
             unit: r.unit || "",
             qty:
               r.qty !== null && r.qty !== undefined
@@ -955,6 +1028,10 @@ const OtherDispatchChallan: React.FC = () => {
               materialGroupName: "",
               materialId: null,
               materialName: "",
+              fabricationSerialNo: "",
+              fabricationName: "",
+              shade: "",
+              kho: "",
               unit: "",
               qty: "",
               rate: "",
@@ -1034,6 +1111,10 @@ const OtherDispatchChallan: React.FC = () => {
               materialGroupName: g.materialGroup,
               materialId: null,
               materialName: "",
+              fabricationSerialNo: "",
+              fabricationName: "",
+              shade: "",
+              kho: "",
               unit: "",
             }
           : r,
@@ -1076,6 +1157,99 @@ const OtherDispatchChallan: React.FC = () => {
     setCurrentGroupIdForItem(null)
   }
 
+  const loadFabricationStockOptions = async () => {
+    setFabricationStockLoading(true)
+    try {
+      const [inwardResponse, cuttingResponse, dispatchResponse] = await Promise.all([
+        api.get("/finishing-inwards"),
+        api.get("/cutting-entries"),
+        api.get(routes.list),
+      ])
+      const inwardDocuments = Array.isArray(inwardResponse.data) ? inwardResponse.data : []
+      const cuttingEntries = Array.isArray(cuttingResponse.data) ? cuttingResponse.data : []
+      const otherDispatches = Array.isArray(dispatchResponse.data) ? dispatchResponse.data : []
+      const options: FabricationStockOption[] = []
+
+      // Same source and matching rule as FabricStockReport:
+      // Shade comes from Finishing Inward; KHO comes from Cutting Entry stockRows.
+      fabrications.forEach((fabrication) => {
+        const canonicalFabric = normalizeFabricName(fabrication.fabricationName)
+        const shades = new Set<string>()
+
+        inwardDocuments.forEach((document: any) => {
+          ;(Array.isArray(document.rows) ? document.rows : []).forEach((row: any) => {
+            const inwardFabric = row.itemName || row.fabricName || row.fabric || ""
+            const shade = String(row.shade || "").trim()
+            if (shade && normalizeFabricName(inwardFabric) === canonicalFabric) shades.add(shade)
+          })
+        })
+
+        shades.forEach((shade) => {
+          let availableKho = 0
+          cuttingEntries.forEach((entry: any) => {
+            ;(Array.isArray(entry.stockRows) ? entry.stockRows : []).forEach((stockRow: any) => {
+              const cuttingFabric = stockRow.itemName || stockRow.fabricName || stockRow.fabric || ""
+              const sameFabric = normalizeFabricName(cuttingFabric) === canonicalFabric
+              const sameShade = String(stockRow.shade || "").trim().toLocaleLowerCase() === shade.toLocaleLowerCase()
+              if (sameFabric && sameShade) {
+                availableKho += Number(String(stockRow.kho ?? 0).replace(/,/g, "")) || 0
+              }
+            })
+          })
+          // Subtract KHO already dispatched on other challans. While editing,
+          // exclude the current challan so its own quantity is not deducted twice.
+          let alreadyDispatchedKho = 0
+          otherDispatches.forEach((challan: any) => {
+            if (editingId != null && Number(challan.id) === Number(editingId)) return
+            ;(Array.isArray(challan.rows) ? challan.rows : []).forEach((dispatchRow: any) => {
+              const sameFabric = normalizeFabricName(dispatchRow.fabricationName || dispatchRow.fabricName) === canonicalFabric
+              const sameShade = String(dispatchRow.shade || "").trim().toLocaleLowerCase() === shade.toLocaleLowerCase()
+              if (sameFabric && sameShade) {
+                alreadyDispatchedKho += Number(String(dispatchRow.kho ?? 0).replace(/,/g, "")) || 0
+              }
+            })
+          })
+          options.push({ ...fabrication, shade, availableKho: Math.max(0, availableKho - alreadyDispatchedKho) })
+        })
+      })
+
+      setFabricationStockOptions(options)
+    } catch (error) {
+      console.error("Fabrication Shade/KHO load error:", error)
+      setFabricationStockOptions([])
+      Swal.fire("Error", "Could not load Fabric Shade and KHO from Fabric Stock data.", "error")
+    } finally {
+      setFabricationStockLoading(false)
+    }
+  }
+
+  const openFabricationModalForRow = (rowId: number) => {
+    setCurrentRowIdForFabrication(rowId)
+    setFabricationSearchText("")
+    setIsFabricationModalOpen(true)
+    void loadFabricationStockOptions()
+  }
+
+  const handleSelectFabrication = (option: FabricationStockOption) => {
+    if (currentRowIdForFabrication == null) return
+    setItemRows((prev) => prev.map((row) => row.id === currentRowIdForFabrication
+      ? {
+          ...row,
+          fabricationSerialNo: option.serialNo,
+          fabricationName: option.fabricationName,
+          shade: option.shade,
+          kho: String(option.availableKho),
+        }
+      : row))
+    setIsFabricationModalOpen(false)
+    setCurrentRowIdForFabrication(null)
+  }
+
+  const filteredFabricationStockOptions = fabricationStockOptions.filter((option) =>
+    option.fabricationName.toLowerCase().includes(fabricationSearchText.toLowerCase()) ||
+    option.shade.toLowerCase().includes(fabricationSearchText.toLowerCase()),
+  )
+
   // --- Save / Update / Delete ---
 
   const handleSave = async () => {
@@ -1092,9 +1266,32 @@ const OtherDispatchChallan: React.FC = () => {
       return
     }
 
+    // Prevent dispatching more KHO than the currently available Fabric + Shade balance.
+    const requestedKhoByKey = new Map<string, number>()
+    itemRows.forEach((row) => {
+      if (!row.fabricationName || !row.shade) return
+      const key = `${normalizeFabricName(row.fabricationName)}|||${row.shade.trim().toLocaleLowerCase()}`
+      requestedKhoByKey.set(key, (requestedKhoByKey.get(key) || 0) + (Number(row.kho) || 0))
+    })
+    let hasInsufficientKho = false
+    requestedKhoByKey.forEach((requestedKho, key) => {
+      const option = fabricationStockOptions.find((item) =>
+        `${normalizeFabricName(item.fabricationName)}|||${item.shade.trim().toLocaleLowerCase()}` === key,
+      )
+      if (option && requestedKho > option.availableKho + 0.0005) {
+        Swal.fire("Insufficient KHO", `Requested KHO (${requestedKho.toFixed(3)} KG) is greater than available KHO (${option.availableKho.toFixed(3)} KG) for ${option.fabricationName} / ${option.shade}.`, "warning")
+        hasInsufficientKho = true
+      }
+    })
+    if (hasInsufficientKho) return
+
     const rowsPayload = itemRows.map((r) => ({
       materialGroupName: r.materialGroupName,
       materialName: r.materialName,
+      fabricationSerialNo: r.fabricationSerialNo || null,
+      fabricationName: r.fabricationName || null,
+      shade: r.shade || null,
+      kho: toNumberOrNull(r.kho),
       unit: r.unit,
       qty: toNumberOrNull(r.qty),
       rate: toNumberOrNull(r.rate),
@@ -1603,6 +1800,9 @@ const OtherDispatchChallan: React.FC = () => {
                   <th className="border p-2">S.N</th>
                   <th className="border p-2">Material Group</th>
                   <th className="border p-2">Material (Item)</th>
+                  <th className="border p-2">Fabrication</th>
+                  <th className="border p-2">Shade</th>
+                  <th className="border p-2">KHO (KG)</th>
                   <th className="border p-2">Unit</th>
                   <th className="border p-2">Qty</th>
                   <th className="border p-2">Rate</th>
@@ -1644,6 +1844,42 @@ const OtherDispatchChallan: React.FC = () => {
                         }
                         placeholder="Click to select item"
                         className="border p-1 rounded w-full bg-yellow-50 cursor-pointer text-xs hover:bg-yellow-100"
+                      />
+                    </td>
+
+                    {/* Fabrication */}
+                    <td className="border p-1">
+                      <input
+                        type="text"
+                        value={row.fabricationName}
+                        readOnly
+                        onClick={() => openFabricationModalForRow(row.id)}
+                        placeholder="Click to select fabrication"
+                        className="border p-1 rounded w-full bg-yellow-50 cursor-pointer text-xs hover:bg-yellow-100"
+                      />
+                    </td>
+
+                    {/* Selected Fabric Shade */}
+                    <td className="border p-1">
+                      <input
+                        type="text"
+                        value={row.shade}
+                        readOnly
+                        placeholder="Auto shade"
+                        className="border p-1 rounded w-full bg-gray-100 text-xs"
+                      />
+                    </td>
+
+                    {/* KHO */}
+                    <td className="border p-1">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        value={row.kho}
+                        onChange={(e) => handleItemChange(row.id, "kho", e.target.value)}
+                        placeholder="KHO KG"
+                        className="border p-1 rounded w-full text-right text-xs"
                       />
                     </td>
 
@@ -1765,6 +2001,50 @@ const OtherDispatchChallan: React.FC = () => {
               New
             </button>
           </div>
+
+          {isFabricationModalOpen && (
+            <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-[70]">
+              <div className="bg-white rounded-lg shadow-xl w-4/5 max-w-xl p-4 max-h-[80vh] overflow-auto">
+                <div className="flex justify-between items-center mb-3">
+                  <h3 className="text-lg font-bold text-blue-800">Select Fabrication</h3>
+                  <button type="button" onClick={() => setIsFabricationModalOpen(false)} className="px-3 py-1 bg-gray-200 rounded">Close</button>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Search fabrication name..."
+                  value={fabricationSearchText}
+                  onChange={(e) => setFabricationSearchText(e.target.value)}
+                  className="border p-2 rounded w-full mb-3"
+                />
+                <table className="w-full text-sm border">
+                  <thead className="bg-gray-100">
+                    <tr>
+                      <th className="border p-2">Fabrication Name</th>
+                      <th className="border p-2">Shade</th>
+                      <th className="border p-2">Available KHO (KG)</th>
+                      <th className="border p-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fabricationStockLoading ? (
+                      <tr><td colSpan={4} className="border p-3 text-center text-gray-500">Loading Fabric, Shade and KHO...</td></tr>
+                    ) : filteredFabricationStockOptions.length === 0 ? (
+                      <tr><td colSpan={4} className="border p-3 text-center text-gray-500">No Fabric + Shade stock found in Fabric Stock data</td></tr>
+                    ) : filteredFabricationStockOptions.map((option, index) => (
+                      <tr key={`${option.serialNo}-${option.shade}-${index}`} className="hover:bg-gray-50">
+                        <td className="border p-2">{option.fabricationName}</td>
+                        <td className="border p-2">{option.shade}</td>
+                        <td className="border p-2 text-right font-semibold">{option.availableKho.toLocaleString("en-IN", { maximumFractionDigits: 3 })} KG</td>
+                        <td className="border p-2 text-center">
+                          <button type="button" onClick={() => handleSelectFabrication(option)} className="px-3 py-1 bg-green-500 text-white rounded hover:bg-green-600">Select</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </Dashboard>

@@ -14,5 +14,8 @@ public class MaterialPurchaseReturnResponseDTO {
     private Long partyId;
     private String partyName;
 
+    private Long receivedPartyId;
+    private String receivedPartyName;
+
     private List<MaterialPurchaseReturnItemDTO> items;
 }

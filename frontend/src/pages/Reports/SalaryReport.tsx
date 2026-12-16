@@ -312,6 +312,104 @@ const getMonthSpans = (fromIso: string, toIso: string) => {
   return spans;
 };
 
+
+type SearchableDropdownProps = {
+  label: string;
+  value: string;
+  options: string[];
+  placeholder: string;
+  onChange: (value: string) => void;
+};
+
+const SearchableDropdown: React.FC<SearchableDropdownProps> = ({
+  label,
+  value,
+  options,
+  placeholder,
+  onChange,
+}) => {
+  const [search, setSearch] = useState(value);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    setSearch(value);
+  }, [value]);
+
+  const filteredOptions = options.filter((option) =>
+    option.toLowerCase().includes(search.trim().toLowerCase())
+  );
+
+  return (
+    <div className="relative">
+      <label className="block text-sm">{label}</label>
+      <input
+        type="text"
+        value={search}
+        placeholder={placeholder}
+        autoComplete="off"
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          setSearch(e.target.value);
+          setOpen(true);
+          if (!e.target.value) onChange("");
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+          if (e.key === "Enter" && filteredOptions.length > 0) {
+            e.preventDefault();
+            onChange(filteredOptions[0]);
+            setSearch(filteredOptions[0]);
+            setOpen(false);
+          }
+        }}
+        className="mt-1 p-2 border rounded w-full"
+      />
+      {open && (
+        <>
+          <button
+            type="button"
+            aria-label="Close dropdown"
+            className="fixed inset-0 z-10 cursor-default"
+            onClick={() => setOpen(false)}
+          />
+          <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded border bg-white shadow-lg">
+            <button
+              type="button"
+              className="block w-full px-3 py-2 text-left text-sm hover:bg-gray-100"
+              onClick={() => {
+                onChange("");
+                setSearch("");
+                setOpen(false);
+              }}
+            >
+              {placeholder}
+            </button>
+            {filteredOptions.map((option) => (
+              <button
+                type="button"
+                key={option}
+                className={`block w-full px-3 py-2 text-left text-sm hover:bg-blue-50 ${
+                  value === option ? "bg-blue-50 font-semibold" : ""
+                }`}
+                onClick={() => {
+                  onChange(option);
+                  setSearch(option);
+                  setOpen(false);
+                }}
+              >
+                {option}
+              </button>
+            ))}
+            {filteredOptions.length === 0 && (
+              <div className="px-3 py-2 text-sm text-gray-500">No matching options found.</div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
 const SalaryReport: React.FC = () => {
   const [cuttingEntries, setCuttingEntries] = useState<CuttingEntryDTO[]>([]);
   const [productionReceipts, setProductionReceipts] = useState<ProductionReceiptDTO[]>([]);
@@ -1440,22 +1538,16 @@ const SalaryReport: React.FC = () => {
 
           <div className="grid grid-cols-12 gap-3 items-end">
             <div className="col-span-3">
-              <label className="block text-sm">Process Name</label>
-              <select
+              <SearchableDropdown
+                label="Process Name"
                 value={processName}
-                onChange={(e) => {
-                  setProcessName(e.target.value);
+                options={processes}
+                placeholder="-- All Processes --"
+                onChange={(value) => {
+                  setProcessName(value);
                   setEmployeeName("");
                 }}
-                className="mt-1 p-2 border rounded w-full"
-              >
-                <option value="">-- All Processes --</option>
-                {processes.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+              />
               {employeeName && (
                 <div className="text-[11px] text-gray-600 mt-1">
                   Note: Employee selected → production detail table shows ALL processes for that employee.
@@ -1464,19 +1556,13 @@ const SalaryReport: React.FC = () => {
             </div>
 
             <div className="col-span-3">
-              <label className="block text-sm">Employee Name</label>
-              <select
+              <SearchableDropdown
+                label="Employee Name"
                 value={employeeName}
-                onChange={(e) => setEmployeeName(e.target.value)}
-                className="mt-1 p-2 border rounded w-full"
-              >
-                <option value="">{processName ? `-- All ${processName} Employees --` : "-- All Employees --"}</option>
-                {employeesForProcess.map((e) => (
-                  <option key={e} value={e}>
-                    {e}
-                  </option>
-                ))}
-              </select>
+                options={employeesForProcess}
+                placeholder={processName ? `-- All ${processName} Employees --` : "-- All Employees --"}
+                onChange={setEmployeeName}
+              />
             </div>
 
             <div className="col-span-2">

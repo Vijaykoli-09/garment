@@ -19,7 +19,7 @@ public interface MaterialPurchaseReturnService {
 
     void delete(Long id);
 
-    MaterialPurchaseReturnResponseDTO toResponseDTO(MaterialPurchaseReturn pr);
+    MaterialPurchaseReturnResponseDTO toResponseDTO(MaterialPurchaseReturn entity);
 
     List<MaterialPurchaseReturnItemDTO> getTemplateByParty(Long partyId);
 }

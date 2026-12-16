@@ -8,6 +8,8 @@ public class DyeingMaterialReturnDTO {
     public String dated; // expecting yyyy-MM-dd from frontend
     public String partyName;
     public Long partyId;
+    public String receivedPartyName;
+    public Long receivedPartyId;
     public Long inwardId;
     public String vehicleNo;
     public String through;

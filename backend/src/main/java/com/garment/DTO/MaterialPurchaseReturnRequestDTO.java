@@ -10,5 +10,6 @@ public class MaterialPurchaseReturnRequestDTO {
     private LocalDate date;
     private String challanNo;
     private Long partyId;
+    private Long receivedPartyId;
     private List<MaterialPurchaseReturnItemDTO> items;
 }

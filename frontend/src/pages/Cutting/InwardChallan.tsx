@@ -732,6 +732,62 @@ const InwardChallan: React.FC = () => {
     setArtPickerRowId(null);
   };
 
+  const handlePrint = () => {
+    const partyName = parties.find((p) => String(p.id) === String(form.partyId))?.partyName || "";
+    const processName = processes.find((p) => String(p.serialNo) === String(form.processId))?.processName || "";
+    const printableRows = form.rows.filter((row) => row.selected);
+    const rowsToPrint = printableRows.length ? printableRows : form.rows;
+    const escapeHtml = (value: any) =>
+      String(value ?? "").replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[char] as string));
+    const rowHtml = rowsToPrint.map((row, index) => `
+      <tr>
+        <td>${index + 1}</td><td>${escapeHtml(normalizeCutLotNoLoose(row.cuttinglotNumber))}</td>
+        <td>${escapeHtml(row.cuttingDozen)}</td><td>${escapeHtml(row.artNo)}</td>
+        <td>${escapeHtml(row.sizeName)}</td><td class="num">${escapeHtml(row.pcs)}</td>
+        <td>${escapeHtml(row.wastage)}</td><td class="num">${escapeHtml(row.rate)}</td>
+        <td class="num">${escapeHtml(row.amount)}</td>
+      </tr>`).join("");
+    const pcs = rowsToPrint.reduce((sum, row) => sum + (Number(row.pcs) || 0), 0);
+    const dozen = rowsToPrint.reduce((sum, row) => sum + (Number(row.cuttingDozen) || 0), 0);
+    const amount = rowsToPrint.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
+    const printWindow = window.open("", "_blank", "width=1000,height=750");
+    if (!printWindow) {
+      Swal.fire("Print blocked", "Please allow pop-ups to print the challan.", "warning");
+      return;
+    }
+    printWindow.document.write(`<!DOCTYPE html><html><head><title>Inward Challan ${escapeHtml(form.challanNo)}</title>
+      <style>
+        @page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#222;margin:0;font-size:11px}
+        .sheet{width:100%;} .heading{text-align:center;border-bottom:2px solid #222;padding-bottom:10px;margin-bottom:14px}
+        h1{font-size:21px;margin:0 0 4px;letter-spacing:.5px} .subtitle{font-size:11px;color:#555}
+        .meta{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px 18px;margin:14px 0 18px}
+        .field{border-bottom:1px solid #bbb;padding:5px 2px;min-height:24px}.field b{display:inline-block;min-width:92px}
+        table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #777;padding:7px 6px;text-align:left}
+        th{background:#eee;font-weight:700;text-align:center}.num{text-align:right}.totals{display:flex;justify-content:flex-end;gap:24px;margin-top:12px;font-weight:bold}
+        .remarks{margin-top:18px;min-height:35px;border:1px solid #aaa;padding:8px}.signatures{display:flex;justify-content:space-between;margin-top:55px}
+        .signatures div{width:22%;border-top:1px solid #555;text-align:center;padding-top:6px}
+        @media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+      </style></head><body><div class="sheet">
+      <div class="heading"><h1>JOB WORK INWARD CHALLAN</h1><div class="subtitle">Inward Material Receipt</div></div>
+      <div class="meta">
+        <div class="field"><b>Challan No.:</b> ${escapeHtml(form.challanNo)}</div>
+        <div class="field"><b>Date:</b> ${escapeHtml(form.date)}</div>
+        <div class="field"><b>Party Name:</b> ${escapeHtml(partyName)}</div>
+        <div class="field"><b>Process:</b> ${escapeHtml(processName)}</div>
+        <div class="field"><b>Art Header:</b> ${escapeHtml(form.artHeader)}</div>
+        <div class="field"><b>Adjust Lot:</b> ${escapeHtml(form.adjustLot)}</div>
+      </div>
+      <table><thead><tr><th>S.No.</th><th>Cutting Lot No.</th><th>Cutting Dozen</th><th>Art No.</th><th>Size</th><th>Pcs</th><th>Wastage</th><th>Rate</th><th>Amount (₹)</th></tr></thead>
+      <tbody>${rowHtml}</tbody></table>
+      <div class="totals"><span>Total Dozen: ${dozen}</span><span>Total Pcs: ${pcs}</span><span>Total Amount: ₹${amount.toFixed(2)}</span></div>
+      <div class="remarks"><b>Remarks:</b> ${escapeHtml(form.remarks)}</div>
+      <div class="signatures"><div>Prepared By</div><div>Received By</div><div>Checked By</div><div>Authorized Signature</div></div>
+      </div><script>window.onload=function(){window.focus();window.print();};</script></body></html>`);
+    printWindow.document.close();
+  };
+
   return (
     <Dashboard>
       <div className="p-6 bg-gray-100 min-h-screen">
@@ -1013,6 +1069,9 @@ const InwardChallan: React.FC = () => {
               </button>
               <button onClick={openList} className="px-4 py-2 bg-indigo-500 text-white rounded mr-2">
                 View List
+              </button>
+              <button type="button" onClick={handlePrint} className="px-4 py-2 bg-slate-800 text-white rounded hover:bg-slate-900">
+                Print
               </button>
             </div>
 

@@ -333,10 +333,10 @@ const PackingChallan: React.FC = () => {
   }, []);
 
   // ⭐ Available cutting lots
-  const fetchAvailableLots = useCallback(async () => {
+  const fetchAvailableLots = useCallback(async (excludeSerialOverride?: string | null) => {
     try {
       const { data: packedSizes } = await api.get<any[]>("/packing-challans/packed-summary", {
-        params: { excludeSerial: editingSerial || undefined },
+        params: { excludeSerial: (excludeSerialOverride !== undefined ? excludeSerialOverride : editingSerial) || undefined },
       });
       const prevPacked = buildPrevPackedBoxMap(Array.isArray(packedSizes) ? packedSizes : []);
       prevPackedRef.current = prevPacked;
@@ -420,7 +420,7 @@ const PackingChallan: React.FC = () => {
     setRows([makeBlankRow()]);
     setListOpen(false);
     setListSearch("");
-    await fetchAvailableLots();
+    await fetchAvailableLots(null);
   }, [fetchAvailableLots, makeBlankRow]);
 
   useEffect(() => {
@@ -521,12 +521,39 @@ const PackingChallan: React.FC = () => {
     setRows((prev) => prev.map((r) => (r.id === rowId ? recalcRow({ ...r, ...patch }) : r)));
   };
 
+  // Maximum boxes allowed for a size = Cutting Box - Previously Packed Box.
+  // This limit is independent of the current input, so users cannot exceed the
+  // cutting quantity even when editing an existing challan.
+  const maxPackableBoxForSize = useCallback((r: RowData, sizeName: string) => {
+    const cut = toNum(r.cutSizeBox?.[sizeName] || 0);
+    const previouslyPacked = toNum(r.prevPackedBox?.[sizeName] || 0);
+    return Math.max(0, cut - previouslyPacked);
+  }, []);
+
   const handleSizeBoxChange = (id: number, sizeName: string, value: string) => {
+    const cleaned = sanitizeNumber(value);
     setRows((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
+
+        const maxAllowed = maxPackableBoxForSize(r, sizeName);
+        const entered = cleaned === "" ? 0 : toNum(cleaned);
+        const safeValue = entered > maxAllowed ? String(maxAllowed) : cleaned;
+
+        if (entered > maxAllowed) {
+          Swal.fire({
+            toast: true,
+            position: "top",
+            icon: "warning",
+            title: `Maximum allowed for ${sizeName}: ${maxAllowed} box`,
+            showConfirmButton: false,
+            timer: 1800,
+            timerProgressBar: true,
+          });
+        }
+
         const sizeBox = { ...(r.sizeBox || {}) };
-        sizeBox[sizeName] = sanitizeNumber(value);
+        sizeBox[sizeName] = safeValue;
         return recalcRow({ ...r, sizeBox });
       }),
     );
@@ -793,6 +820,28 @@ const PackingChallan: React.FC = () => {
 
     const payload = buildPayload();
 
+    // Final safeguard: never save more boxes than the cutting quantity
+    // remaining after earlier packing challans.
+    const overPacked = rows.flatMap((r) =>
+      Object.entries(r.sizeBox || {})
+        .map(([sizeName, value]) => ({
+          lotNo: r.cuttinglotNo || "-",
+          sizeName,
+          entered: toNum(value),
+          maxAllowed: maxPackableBoxForSize(r, sizeName),
+        }))
+        .filter((x) => x.entered > x.maxAllowed),
+    );
+
+    if (overPacked.length > 0) {
+      const first = overPacked[0];
+      return Swal.fire(
+        "Box Limit Exceeded",
+        `Lot ${first.lotNo}, Size ${first.sizeName}: entered ${first.entered} box, but only ${first.maxAllowed} box is available from cutting.`,
+        "warning",
+      );
+    }
+
     if (!payload.partyId || !date) {
       return Swal.fire("Validation", "Date and Party are required.", "warning");
     }
@@ -1006,6 +1055,10 @@ const PackingChallan: React.FC = () => {
       setPartyId(dto.partyId != null ? String(dto.partyId) : "");
       setEditingSerial(serialNo);
 
+      // Exclude this challan from previously-packed totals while editing it.
+      // This allows the current challan's own boxes to remain editable.
+      await fetchAvailableLots(serialNo);
+
       const mappedRows: RowData[] = (Array.isArray(dto.rows) ? dto.rows : []).map((r: any, idx: number) => {
         const sizeRate: Record<string, string> = {};
         const sizeBox: Record<string, string> = {};
@@ -1069,7 +1122,6 @@ const PackingChallan: React.FC = () => {
       setRows(mappedRows.length ? mappedRows : [makeBlankRow()]);
       setListOpen(false);
 
-      await fetchAvailableLots();
       Swal.fire("Loaded", "Challan loaded for editing.", "success");
     } catch (e) {
       console.error(e);
@@ -1391,8 +1443,9 @@ const PackingChallan: React.FC = () => {
                                 type="text"
                                 value={r.sizeBox[s] || ""}
                                 onChange={(e) => handleSizeBoxChange(r.id, s, e.target.value)}
-                                disabled={!enabled}
-                                className={`border p-1 rounded w-full text-right ${enabled ? "" : "bg-gray-100 text-gray-400 cursor-not-allowed"}`}
+                                max={maxPackableBoxForSize(r, s)}
+                                disabled={!enabled || maxPackableBoxForSize(r, s) <= 0}
+                                className={`border p-1 rounded w-full text-right ${enabled && maxPackableBoxForSize(r, s) > 0 ? "" : "bg-gray-100 text-gray-400 cursor-not-allowed"}`}
                                 placeholder="Box"
                               />
 

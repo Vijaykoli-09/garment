@@ -42,6 +42,8 @@ public class DyeingMaterialReturnServiceImpl
             existing.setDated(dto.dated != null ? LocalDate.parse(dto.dated) : null);
             existing.setPartyName(dto.partyName);
             existing.setPartyId(dto.partyId);
+            existing.setReceivedPartyName(dto.receivedPartyName);
+            existing.setReceivedPartyId(dto.receivedPartyId);
             existing.setInwardId(dto.inwardId);
             existing.setVehicleNo(dto.vehicleNo);
             existing.setThrough(dto.through);
@@ -96,6 +98,8 @@ public class DyeingMaterialReturnServiceImpl
         m.setDated(dto.dated != null ? LocalDate.parse(dto.dated) : null);
         m.setPartyName(dto.partyName);
         m.setPartyId(dto.partyId);
+        m.setReceivedPartyName(dto.receivedPartyName);
+        m.setReceivedPartyId(dto.receivedPartyId);
         m.setInwardId(dto.inwardId);
         m.setVehicleNo(dto.vehicleNo);
         m.setThrough(dto.through);

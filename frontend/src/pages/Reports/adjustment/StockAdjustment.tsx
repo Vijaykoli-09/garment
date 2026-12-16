@@ -587,88 +587,53 @@ const StockAdjustment: React.FC = () => {
     }
   };
 
-  /* ======================= MATERIAL TAB (FROM -> TO) + UNIT SHOW ======================= */
+  /* ======================= MATERIAL CONSUMPTION ======================= */
   const [asOnMat, setAsOnMat] = useState(todayStr());
   const [mShade, setMShade] = useState("");
   const [mRem, setMRem] = useState("");
-
-  const [fromGroup, setFromGroup] = useState("");
-  const [fromItem, setFromItem] = useState("");
+  const [selectedGroup, setSelectedGroup] = useState("");
+  const [selectedItem, setSelectedItem] = useState("");
   const [matQty, setMatQty] = useState("");
-
-  const [toGroup, setToGroup] = useState("");
-  const [toItem, setToItem] = useState("");
-
-  const fromUnit = useMemo(() => getMaterialUnit(materials, fromItem), [materials, fromItem]);
-  const toUnit = useMemo(() => getMaterialUnit(materials, toItem), [materials, toItem]);
-
-  const [mbFrom, setMbFrom] = useState<number | null>(null);
-  const [mbTo, setMbTo] = useState<number | null>(null);
+  const selectedUnit = useMemo(() => getMaterialUnit(materials, selectedItem), [materials, selectedItem]);
+  const [materialBalance, setMaterialBalance] = useState<number | null>(null);
 
   const calcOneMaterialBalance = async (groupId: number, itemId: number) => {
     const res = await api.post<StockReportRow[]>("/stock-report", {
-      groupIds: [groupId],
-      itemIds: [itemId],
-      fromDate: null,
-      toDate: null,
+      groupIds: [groupId], itemIds: [itemId], fromDate: null, toDate: null,
     });
-
     const rows = Array.isArray(res.data) ? res.data : [];
-    let bal = 0;
-
-    if (!mShade.trim()) {
-      bal = rows.reduce((acc, r) => acc + toNum(r.balance), 0);
-    } else {
-      const sn = mShade.trim().toLowerCase();
-      bal = rows
-        .filter((r) => String(r.shadeName || "").trim().toLowerCase() === sn)
-        .reduce((acc, r) => acc + toNum(r.balance), 0);
-    }
+    const shade = mShade.trim().toLowerCase();
+    let balance = rows
+      .filter((r) => !shade || String(r.shadeName || "").trim().toLowerCase() === shade)
+      .reduce((sum, r) => sum + toNum(r.balance), 0);
 
     const adjRes = await api.get<MatAdjRow[]>("/material-stock-adjustments", {
       params: { toDate: asOnMat, limit: 10000 },
     });
-    const adjs = Array.isArray(adjRes.data) ? adjRes.data : [];
-    const sn = mShade.trim().toLowerCase();
-
-    adjs.forEach((a) => {
-      const ag = toNum(a.material_group_id ?? a.materialGroupId);
-      const ai = toNum(a.material_id ?? a.materialId);
-      if (ag !== groupId || ai !== itemId) return;
-
-      if (mShade.trim()) {
-        const ash = String(a.shade_name ?? a.shadeName ?? "").trim().toLowerCase();
-        if (ash !== sn) return;
-      }
-      bal += toNum(a.qty_delta ?? a.qtyDelta);
+    (Array.isArray(adjRes.data) ? adjRes.data : []).forEach((a) => {
+      const group = toNum(a.material_group_id ?? a.materialGroupId);
+      const item = toNum(a.material_id ?? a.materialId);
+      if (group !== groupId || item !== itemId) return;
+      if (shade && String(a.shade_name ?? a.shadeName ?? "").trim().toLowerCase() !== shade) return;
+      balance += toNum(a.qty_delta ?? a.qtyDelta);
     });
-
-    return bal;
+    return balance;
   };
 
-  const checkMaterialStocks = async (): Promise<{ bFrom: number; bTo: number } | null> => {
-    const Gf = toNum(fromGroup),
-      If = toNum(fromItem);
-    const Gt = toNum(toGroup),
-      It = toNum(toItem);
-
-    if (!Gf || !If) {
-      Swal.fire("Warning", "Select FROM Group & Item.", "warning");
+  const checkMaterialStocks = async (): Promise<number | null> => {
+    const groupId = toNum(selectedGroup);
+    const itemId = toNum(selectedItem);
+    if (!groupId || !itemId) {
+      Swal.fire("Warning", "Select Material Group and Item.", "warning");
       return null;
     }
-    if (!Gt || !It) {
-      Swal.fire("Warning", "Select TO Group & Item.", "warning");
-      return null;
-    }
-
     try {
       setLoading(true);
-      const [bFrom, bTo] = await Promise.all([calcOneMaterialBalance(Gf, If), calcOneMaterialBalance(Gt, It)]);
-      setMbFrom(bFrom);
-      setMbTo(bTo);
-      return { bFrom, bTo };
-    } catch (e) {
-      console.error(e);
+      const balance = await calcOneMaterialBalance(groupId, itemId);
+      setMaterialBalance(balance);
+      return balance;
+    } catch (error) {
+      console.error(error);
       Swal.fire("Error", "Failed to load material stock.", "error");
       return null;
     } finally {
@@ -677,86 +642,70 @@ const StockAdjustment: React.FC = () => {
   };
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (tab !== "MATERIAL") return;
-      if (!fromGroup || !fromItem || !toGroup || !toItem) return;
+    const timer = setTimeout(() => {
+      if (tab !== "MATERIAL" || !selectedGroup || !selectedItem) return;
       checkMaterialStocks();
     }, 450);
-
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, asOnMat, mShade, fromGroup, fromItem, toGroup, toItem]);
+  }, [tab, asOnMat, mShade, selectedGroup, selectedItem]);
 
-  const saveMaterialTransfer = async () => {
-    const Gf = toNum(fromGroup),
-      If = toNum(fromItem);
-    const Gt = toNum(toGroup),
-      It = toNum(toItem);
-
-    if (!Gf || !If) return Swal.fire("Warning", "Select FROM Group & Item.", "warning");
-    if (!Gt || !It) return Swal.fire("Warning", "Select TO Group & Item.", "warning");
-
-    const qty = toNum(matQty);
-    if (qty <= 0) return Swal.fire("Warning", "Enter Qty (>0).", "warning");
-
-    const stocks = await checkMaterialStocks();
-    if (!stocks) return;
-
-    if (qty > stocks.bFrom) {
-      return Swal.fire("Warning", `FROM balance is ${stocks.bFrom}. You entered ${qty}`, "warning");
+  const saveMaterialConsumption = async () => {
+    const groupId = toNum(selectedGroup);
+    const itemId = toNum(selectedItem);
+    const quantity = toNum(matQty);
+    if (!groupId) return Swal.fire("Warning", "Select Material Group.", "warning");
+    if (!itemId) return Swal.fire("Warning", "Select Material Item.", "warning");
+    if (!matQty.trim() || !Number.isFinite(Number(matQty)) || quantity <= 0) {
+      return Swal.fire("Warning", "Enter a valid consumption quantity greater than zero.", "warning");
     }
 
-    const ref = `MATTRF-${Date.now()}`;
-    const rem = (mRem || "").trim();
+    const balance = await checkMaterialStocks();
+    if (balance === null) return;
+    if (quantity > balance) {
+      return Swal.fire("Warning", `Available stock is ${balance.toFixed(3)}${selectedUnit ? ` ${selectedUnit}` : ""}. You entered ${quantity}.`, "warning");
+    }
 
-    const ok = await Swal.fire({
+    const groupName = matGroups.find((g) => g.id === groupId)?.materialGroup || "";
+    const itemName = materials.find((m) => m.id === itemId)?.materialName || "";
+    const confirmation = await Swal.fire({
       icon: "question",
-      title: "Confirm Material Transfer?",
+      title: "Confirm Material Consumption?",
       html: `<div style="text-align:left;font-size:13px">
-        <div><b>OUT:</b> ${qty}${fromUnit ? ` ${fromUnit}` : ""}</div>
-        <div><b>IN:</b> ${qty}${toUnit ? ` ${toUnit}` : ""}</div>
+        <div><b>Group:</b> ${groupName}</div>
+        <div><b>Item:</b> ${itemName}</div>
+        <div><b>Consumption:</b> ${quantity}${selectedUnit ? ` ${selectedUnit}` : ""}</div>
         <div><b>Shade:</b> ${mShade || "-"}</div>
+        <div><b>Balance After Consumption:</b> ${(balance - quantity).toFixed(3)}${selectedUnit ? ` ${selectedUnit}` : ""}</div>
       </div>`,
       showCancelButton: true,
-      confirmButtonText: "Save",
+      confirmButtonText: "Save Consumption",
     });
-    if (!ok.isConfirmed) return;
+    if (!confirmation.isConfirmed) return;
 
     try {
       setLoading(true);
-
-      await Promise.all([
-        api.post("/material-stock-adjustments", {
-          adjDate: asOnMat,
-          materialGroupId: Gf,
-          materialId: If,
-          shadeName: mShade.trim() || null,
-          qtyDelta: -qty,
-          remarks: `[${ref}] OUT -> ${It}. ${rem}`.trim(),
-        }),
-        api.post("/material-stock-adjustments", {
-          adjDate: asOnMat,
-          materialGroupId: Gt,
-          materialId: It,
-          shadeName: mShade.trim() || null,
-          qtyDelta: qty,
-          remarks: `[${ref}] IN. ${rem}`.trim(),
-        }),
-      ]);
-
-      Swal.fire("Saved", "Material transfer saved.", "success");
+      await api.post("/material-stock-adjustments", {
+        adjDate: asOnMat,
+        materialGroupId: groupId,
+        materialId: itemId,
+        shadeName: mShade.trim() || null,
+        qtyDelta: -quantity,
+        remarks: `CONSUMPTION${mRem.trim() ? ` - ${mRem.trim()}` : ""}`,
+      });
       setMatQty("");
       setMRem("");
-      await checkMaterialStocks();
+      const updatedBalance = await calcOneMaterialBalance(groupId, itemId);
+      setMaterialBalance(updatedBalance);
       if (showMaterialList) await loadMaterialAdjustmentList();
-    } catch (e) {
-      console.error(e);
-      Swal.fire("Error", "Save failed. Check backend APIs.", "error");
+      await Swal.fire("Saved", "Material consumption saved successfully.", "success");
+    } catch (error) {
+      console.error(error);
+      Swal.fire("Error", "Material consumption save failed. Please check the API response.", "error");
     } finally {
       setLoading(false);
     }
   };
-
 
   const escapeHtml = (value: unknown) =>
     String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -920,7 +869,7 @@ const StockAdjustment: React.FC = () => {
       setLoading(true);
       await api.put(`/material-stock-adjustments/${row.id}`, result.value);
       await loadMaterialAdjustmentList();
-      await checkMaterialStocks();
+      setMaterialBalance(null);
       Swal.fire("Updated", "Material stock adjustment updated successfully.", "success");
     } catch (error) {
       console.error(error);
@@ -944,7 +893,7 @@ const StockAdjustment: React.FC = () => {
       setLoading(true);
       await api.delete(`/material-stock-adjustments/${row.id}`);
       await loadMaterialAdjustmentList();
-      await checkMaterialStocks();
+      setMaterialBalance(null);
       Swal.fire("Deleted", "Material stock adjustment deleted.", "success");
     } catch (error) {
       console.error(error);
@@ -960,7 +909,7 @@ const StockAdjustment: React.FC = () => {
       <div className="p-6 bg-gray-50 min-h-screen">
         <div className="bg-white rounded-2xl shadow-md p-5 w-full max-w-6xl mx-auto">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-xl font-semibold">Stock Transfer (From → To)</h2>
+            <h2 className="text-xl font-semibold">Stock Adjustment</h2>
 
             <div className="flex gap-2">
               <button
@@ -1170,185 +1119,74 @@ const StockAdjustment: React.FC = () => {
             <div className="border rounded-xl p-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
-                  <div className="text-sm font-semibold mb-1">As On Date</div>
-                  <input
-                    className="border rounded px-3 py-2 w-full"
-                    type="date"
-                    value={asOnMat}
-                    onChange={(e) => setAsOnMat(e.target.value)}
-                  />
+                  <div className="text-sm font-semibold mb-1">Consumption Date</div>
+                  <input className="border rounded px-3 py-2 w-full" type="date" value={asOnMat} onChange={(e) => setAsOnMat(e.target.value)} />
                 </div>
                 <div>
                   <div className="text-sm font-semibold mb-1">Shade (optional)</div>
-                  <input
-                    className="border rounded px-3 py-2 w-full"
-                    value={mShade}
-                    onChange={(e) => setMShade(e.target.value)}
-                    placeholder="e.g. Black"
-                  />
+                  <input className="border rounded px-3 py-2 w-full" value={mShade} onChange={(e) => setMShade(e.target.value)} placeholder="e.g. Black" />
                 </div>
                 <div>
-                  <div className="text-sm font-semibold mb-1">Remarks</div>
-                  <input
-                    className="border rounded px-3 py-2 w-full"
-                    value={mRem}
-                    onChange={(e) => setMRem(e.target.value)}
-                    placeholder="optional"
-                  />
+                  <div className="text-sm font-semibold mb-1">Remarks (optional)</div>
+                  <input className="border rounded px-3 py-2 w-full" value={mRem} onChange={(e) => setMRem(e.target.value)} placeholder="Consumption purpose / notes" />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
-                {/* FROM */}
-                <div className="border rounded p-3">
-                  <div className="text-sm font-semibold mb-2">FROM</div>
-
-                  <div className="text-sm font-semibold mb-1">Group</div>
-                  <select
-                    className="border rounded px-3 py-2 w-full"
-                    value={fromGroup}
-                    onChange={(e) => {
-                      setFromGroup(e.target.value);
-                      setFromItem("");
-                      setMbFrom(null);
-                    }}
-                  >
-                    <option value="">--Group--</option>
-                    {matGroups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.materialGroup}
-                      </option>
-                    ))}
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-semibold mb-1">Material Group</label>
+                  <select className="border rounded px-3 py-2 w-full" value={selectedGroup}
+                    onChange={(e) => { setSelectedGroup(e.target.value); setSelectedItem(""); setMaterialBalance(null); setMatQty(""); }}>
+                    <option value="">-- Select Group --</option>
+                    {matGroups.map((g) => <option key={g.id} value={g.id}>{g.materialGroup}</option>)}
                   </select>
-
-                  <div className="text-sm font-semibold mt-3 mb-1">Item</div>
-                  <select
-                    className="border rounded px-3 py-2 w-full"
-                    value={fromItem}
-                    onChange={(e) => {
-                      setFromItem(e.target.value);
-                      setMbFrom(null);
-                    }}
-                    disabled={!fromGroup}
-                  >
-                    <option value="">--Item--</option>
-                    {(matsByGroup[toNum(fromGroup)] || []).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.materialName}
-                        {m.materialUnit ? ` (${m.materialUnit})` : ""}
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="text-xs text-gray-600 mt-2">
-                    Unit: <b>{fromUnit || "-"}</b>
-                  </div>
-                  <div className="text-xs text-gray-600 mt-1">
-                    Stock:{" "}
-                    <b>{mbFrom === null ? "-" : `${mbFrom.toFixed(2)}${fromUnit ? ` ${fromUnit}` : ""}`}</b>
-                  </div>
-
-                  <div className="text-sm font-semibold mt-3 mb-1">
-                    Qty OUT{fromUnit ? ` (${fromUnit})` : ""}
-                  </div>
-                  <input
-                    className="border rounded px-3 py-2 w-full"
-                    value={matQty}
-                    onChange={(e) => setMatQty(e.target.value)}
-                    placeholder="0"
-                  />
                 </div>
-
-                {/* TO */}
-                <div className="border rounded p-3">
-                  <div className="text-sm font-semibold mb-2">TO</div>
-
-                  <div className="text-sm font-semibold mb-1">Group</div>
-                  <select
-                    className="border rounded px-3 py-2 w-full"
-                    value={toGroup}
-                    onChange={(e) => {
-                      setToGroup(e.target.value);
-                      setToItem("");
-                      setMbTo(null);
-                    }}
-                  >
-                    <option value="">--Group--</option>
-                    {matGroups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.materialGroup}
-                      </option>
+                <div>
+                  <label className="block text-sm font-semibold mb-1">Material Item</label>
+                  <select className="border rounded px-3 py-2 w-full" value={selectedItem} disabled={!selectedGroup}
+                    onChange={(e) => { setSelectedItem(e.target.value); setMaterialBalance(null); setMatQty(""); }}>
+                    <option value="">-- Select Item --</option>
+                    {(matsByGroup[toNum(selectedGroup)] || []).map((m) => (
+                      <option key={m.id} value={m.id}>{m.materialName}{m.materialUnit ? ` (${m.materialUnit})` : ""}</option>
                     ))}
                   </select>
-
-                  <div className="text-sm font-semibold mt-3 mb-1">Item</div>
-                  <select
-                    className="border rounded px-3 py-2 w-full"
-                    value={toItem}
-                    onChange={(e) => {
-                      setToItem(e.target.value);
-                      setMbTo(null);
-                    }}
-                    disabled={!toGroup}
-                  >
-                    <option value="">--Item--</option>
-                    {(matsByGroup[toNum(toGroup)] || []).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.materialName}
-                        {m.materialUnit ? ` (${m.materialUnit})` : ""}
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="text-xs text-gray-600 mt-2">
-                    Unit: <b>{toUnit || "-"}</b>
-                  </div>
-                  <div className="text-xs text-gray-600 mt-1">
-                    Stock:{" "}
-                    <b>{mbTo === null ? "-" : `${mbTo.toFixed(2)}${toUnit ? ` ${toUnit}` : ""}`}</b>
-                  </div>
-
-                  <div className="mt-3 text-sm">
-                    Total IN ={" "}
-                    <b>{toNum(matQty) > 0 ? `${toNum(matQty)}${toUnit ? ` ${toUnit}` : ""}` : 0}</b>
-                  </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 mt-4">
-                <button
-                  disabled={loading || listLoading}
-                  onClick={async () => {
-                    const next = !showMaterialList;
-                    setShowMaterialList(next);
-                    setShowArtList(false);
-                    if (next) {
-                      setMaterialListPage(1);
-                      await loadMaterialAdjustmentList();
-                    }
-                  }}
-                  className="px-4 py-2 rounded bg-indigo-600 text-white text-sm font-semibold disabled:opacity-60"
-                >
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-lg border bg-gray-50 p-3">
+                  <div className="text-sm text-gray-600">Available Stock</div>
+                  <div className="text-xl font-semibold">{materialBalance === null ? "-" : `${materialBalance.toFixed(3)}${selectedUnit ? ` ${selectedUnit}` : ""}`}</div>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1">Consumption Quantity{selectedUnit ? ` (${selectedUnit})` : ""}</label>
+                  <input className="border rounded px-3 py-2 w-full" type="number" min="0" step="0.001" value={matQty}
+                    onChange={(e) => setMatQty(e.target.value)} disabled={!selectedItem} placeholder="Enter consumption quantity" />
+                </div>
+              </div>
+              <div className="mt-2 text-sm text-gray-600">
+                Balance After Consumption: <b>{materialBalance !== null && toNum(matQty) > 0 ? `${(materialBalance - toNum(matQty)).toFixed(3)}${selectedUnit ? ` ${selectedUnit}` : ""}` : "-"}</b>
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 mt-4">
+                <button disabled={loading || listLoading} onClick={async () => {
+                  const next = !showMaterialList;
+                  setShowMaterialList(next); setShowArtList(false);
+                  if (next) { setMaterialListPage(1); await loadMaterialAdjustmentList(); }
+                }} className="px-4 py-2 rounded bg-indigo-600 text-white text-sm font-semibold disabled:opacity-60">
                   {showMaterialList ? "Hide List" : "View List"}
                 </button>
-                <button
-                  disabled={loading}
-                  onClick={checkMaterialStocks}
-                  className="px-4 py-2 rounded bg-gray-700 text-white text-sm font-semibold disabled:opacity-60"
-                >
-                  {loading ? "..." : "Check Stock"}
+                <button disabled={loading || !selectedGroup || !selectedItem} onClick={checkMaterialStocks}
+                  className="px-4 py-2 rounded bg-gray-700 text-white text-sm font-semibold disabled:opacity-60">
+                  {loading ? "Loading..." : "Check Stock"}
                 </button>
-                <button
-                  disabled={loading}
-                  onClick={saveMaterialTransfer}
-                  className="px-5 py-2 rounded bg-blue-600 text-white font-semibold disabled:opacity-60"
-                >
-                  {loading ? "Saving..." : "Save Transfer"}
+                <button disabled={loading || !selectedGroup || !selectedItem} onClick={saveMaterialConsumption}
+                  className="px-5 py-2 rounded bg-blue-600 text-white font-semibold disabled:opacity-60">
+                  {loading ? "Saving..." : "Save Consumption"}
                 </button>
               </div>
             </div>
           ) : null}
-
 
           {/* ART LIST MODAL */}
           {showArtList && tab === "ART" && (
